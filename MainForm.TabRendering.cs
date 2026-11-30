@@ -299,6 +299,7 @@ public partial class MainForm
     /// </summary>
     private void SaveSettingChange(Action<AppSettings> change)
     {
+        if (PrivacyBlocked(PrivacyFeature.Preferences)) return;
         change(_settings);
         try
         {

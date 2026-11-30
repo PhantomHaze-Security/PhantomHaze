@@ -273,7 +273,7 @@ public partial class MainForm
     {
         _cookieGeneration++;
         _savedCookieTimes = null;
-        TryDeleteFile(_cookiesFilePath);
+        if (_privacy.Allows(PrivacyFeature.Cookies)) TryDeleteFile(_cookiesFilePath);
     }
 
     /// <summary>Settings -> Clear cookies: deletes the saved cookies and the cookies of this session.</summary>
@@ -306,7 +306,7 @@ public partial class MainForm
     /// </summary>
     private async void OnMainFormClosing(object? sender, FormClosingEventArgs e)
     {
-        if (!_finalCookieSaveDone &&
+        if (!_privacySession.Changing && !_finalCookieSaveDone &&
             _settings.PersistCookiesAcrossSessions &&
             e.CloseReason is not (CloseReason.WindowsShutDown or CloseReason.TaskManagerClosing) &&
             FindSharedWebView2Core() is not null)

@@ -8,6 +8,7 @@ const { isUtf8 } = require('node:buffer');
 const { fetchOnce, fetchFollowing, checkUrl, refererFor, FetchError } = require('./fetcher');
 const { findPageResources, findCssImports, findModuleImports } = require('./discover');
 const { version } = require('../../package.json');
+const { waitMs } = require('./quota');
 
 const PROTOCOL_VERSION = 1;
 const MAX_REQUEST_BYTES = 12 * 1024 * 1024; // the JSON request, with a form or fetch() body in it
@@ -330,6 +331,14 @@ async function handleRequest({ method, body }, options = {}) {
     headers['content-type'] = headerValue(request.contentType) || (mode === 'page' ? 'application/x-www-form-urlencoded' : 'text/plain;charset=UTF-8');
   }
 
+  // Charge only validated top-level page loads. A one-use continuation binds each
+  // redirected hop to the Location and method returned by the previous hop.
+  const limiter = mode === 'page' && options.getQuota ? options.getQuota() : null;
+  const slot = limiter ? await limiter.reserve(target.href, httpMethod, request.continuation) : null;
+  if (slot && !slot.allowed) {
+    return new Answer(429, { v: PROTOCOL_VERSION, error: 'HazeGate page-load limit reached.', quota: slot.quota });
+  }
+
   const deadline = Date.now() + REQUEST_TIME_MS;
   let answer;
   try {
@@ -364,6 +373,16 @@ async function handleRequest({ method, body }, options = {}) {
     json.resources = [];
   }
 
+  if (slot) {
+    if ([301, 302, 303, 307, 308].includes(answer.status) && answer.location && URL.canParse(answer.location, target)) {
+      const next = new URL(answer.location, target);
+      if (next.protocol === 'http:' || next.protocol === 'https:') {
+        const nextMethod = [301, 302, 303].includes(answer.status) ? 'GET' : httpMethod;
+        json.continuation = await limiter.redirect(next.href, nextMethod, slot.depth + 1);
+      }
+    }
+    json.quota = slot.usage();
+  }
   return new Answer(200, json, target.host);
 }
 
@@ -375,6 +394,9 @@ function toHttpResponse(answer, acceptEncoding) {
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
   };
+  if (answer.status === 429 && answer.json.quota) {
+    headers['retry-after'] = String(Math.max(1, Math.ceil(waitMs(answer.json.quota) / 1000)));
+  }
   if (/\bgzip\b/i.test(String(acceptEncoding || '')) && payload.length > 1024) {
     headers['content-encoding'] = 'gzip';
     return { status: answer.status, headers, body: zlib.gzipSync(payload, { level: 6 }) };

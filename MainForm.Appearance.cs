@@ -231,7 +231,7 @@ public partial class MainForm
     private Button[] HeaderPillButtons =>
     [
         _backButton, _forwardButton, _goButton, _refreshButton, _historyButton, _newTabButton, _usersButton, _settingsButton,
-        _extensionMenuOverflowButton, _topBarRevealButton,
+        _extensionMenuOverflowButton, _topBarRevealButton, _quotaButton,
     ];
 
     /// <summary>Buttons outside the top bar, which keep the theme's standard button colours.</summary>
@@ -501,7 +501,7 @@ public partial class MainForm
         _addressBarTextBox.ForeColor = pillText;
 
         _logBox.BackColor = ResolveSurfaceBack(palette.LogBack, logText);
-        _logBox.ForeColor = logText;
+        _logBox.ForeColor = _privacy.Allows(PrivacyFeature.Logs) ? logText : (IsDarkTheme() ? Color.LightCoral : Color.Firebrick);
 
         foreach (Button button in HeaderPillButtons)
         {
@@ -1392,7 +1392,7 @@ public partial class MainForm
             fontStatusLabel.Text = "Loading the font from Google Fonts…";
             try
             {
-                LoadedGoogleFont font = await LoadGoogleFontAsync(cssUrl, CancellationToken.None);
+                LoadedGoogleFont font = await LoadGoogleFontAsync(cssUrl, _updateCheckCancellation.Token);
                 if (owner.IsDisposed)
                 {
                     return;
@@ -1469,6 +1469,11 @@ public partial class MainForm
         initializing = false;
         var favoritesBar = new CheckBox { Text = "Show favourites bar below tabs", AutoSize = true, Checked = draft.ShowFavoritesBar };
         AddRow("Favourites", favoritesBar);
+        foreach (Control control in new Control[] { themeComboBox, themeColorButton, gradientPanel, textColorComboBox, customTextColorButton, topBarComboBox })
+            control.Enabled = _privacy.Allows(PrivacyFeature.Appearance);
+        fontPanel.Enabled = _privacy.Allows(PrivacyFeature.Fonts);
+        favoritesBar.Enabled = _privacy.Allows(PrivacyFeature.Favorites);
+        if (!themeComboBox.Enabled || !fontPanel.Enabled || !favoritesBar.Enabled) AddRow(null, PrivacyNotice());
         AddScrollingSettingsLayout(page, layout);
 
         return new SettingsTab(page)

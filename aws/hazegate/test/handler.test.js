@@ -216,3 +216,35 @@ test('bundled resources send only the referring origin across a redirect to anot
   assert.equal(answer.json.resources[0].status, 200);
   assert.equal(seen.findLast(request => request.url === '/app.js').headers.referer, base + '/');
 });
+
+test('page quotas include refreshes, admit a paid redirect once and leave resources free', async () => {
+  const { pageQuota } = require('../function/src/lib/quota');
+  let now = 100000;
+  let state;
+  const store = {
+    read: async () => structuredClone(state),
+    replace: async (_key, _revision, loads, redirects) => {
+      state = { revision: '1', loads, redirects };
+      return true;
+    },
+  };
+  const limiter = pageQuota(store, 'test client', 'test secret', () => now);
+  const options = { ...local, getQuota: () => limiter };
+  const load = (path, continuation) => post({ mode: 'page', url: base + path, continuation }, options);
+  for (let i = 0; i < 9; i++) assert.equal((await load('/page')).json.quota.short.used, i + 1);
+  const redirect = await load('/redirect');
+  assert.equal(redirect.json.quota.short.used, 10);
+  assert.ok(redirect.json.continuation);
+  const arrived = await load('/page', redirect.json.continuation);
+  assert.equal(arrived.json.status, 200);
+  assert.equal(arrived.json.quota.short.used, 10);
+  const fetched = seen.length;
+  const denied = await load('/page', redirect.json.continuation);
+  assert.equal(denied.status, 429);
+  assert.equal(seen.length, fetched);
+  assert.equal(toHttpResponse(denied).headers['retry-after'], '180');
+  assert.equal((await post({ mode: 'resource', url: base + '/style.css' }, options)).json.status, 200);
+  now += 180000;
+  const resumed = await load('/page');
+  assert.deepEqual([resumed.json.quota.short.used, resumed.json.quota.long.used], [1, 11]);
+});

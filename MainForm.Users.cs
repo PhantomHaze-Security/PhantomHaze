@@ -28,6 +28,7 @@ public partial class MainForm
 
     private void ShowUserMenu()
     {
+        if (PrivacyBlocked(PrivacyFeature.Users)) return;
         try
         {
             var state = _userStore.Read();
@@ -67,6 +68,11 @@ public partial class MainForm
     private TabPage BuildUsersTab(Form owner)
     {
         var page = new TabPage("Users");
+        if (!_privacy.Allows(PrivacyFeature.Users))
+        {
+            page.Controls.Add(PrivacyNotice());
+            return page;
+        }
         var layout = new TableLayoutPanel { ColumnCount = 1, Padding = ScalePadding(12, 12, 12, 12) };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         var toggle = new CheckBox { Text = "Enable PhantomHaze Users", AutoSize = true };

@@ -540,12 +540,19 @@ public partial class MainForm : Form
     internal PhantomUser? NextUser { get; private set; }
     internal string? LogForNextUser { get; private set; }
 
-    internal MainForm(PhantomUserStore userStore, PhantomUser user, FileStream? lease = null, string? sessionLog = null)
+    internal MainForm(PhantomUserStore userStore, PhantomUser user, PrivacySession privacy, FileStream? lease, string? sessionLog, SetupChoices? setup)
     {
+        _privacySession = privacy;
+        _privacy = privacy.Policy;
+        if (_privacy.Allows(PrivacyFeature.HazeGate))
+        {
+            _quota = new HazeGateQuota(userStore.Root);
+            _quota.UsageChanged += OnQuotaUsage;
+        }
         _userStore = userStore;
         _userId = user.Id;
         _userLease = lease;
-        _logBox.Text = sessionLog ?? string.Empty;
+        _logBox.Text = _privacy.Allows(PrivacyFeature.Logs) ? sessionLog ?? "" : "Logs" + Environment.NewLine + TyCoPrivacy.BlockedMessage;
         // The version and release channel come from PhantomHaze.csproj (see AppVersionInfo).
         Text = AppVersionInfo.WindowTitle(_appDisplayName);
         Width = 980;
@@ -560,16 +567,18 @@ public partial class MainForm : Form
         _defaultWindowIcon = Icon;
         Shown += (_, _) => ShowBrandingConflict();
 
-        _logDirectory = InitializeLogDirectory(userStore.Root);
+        _logDirectory = _privacy.Allows(PrivacyFeature.Logs) ? InitializeLogDirectory(userStore.Root) : Path.Combine(userStore.Root, "logs");
         string dataDirectory = userStore.DirectoryFor(user.Id);
         _fontCacheDirectory = Path.Combine(dataDirectory, "fonts");
-        _webSessionPath = InitializeWebSessionPath();
-        _webSessionLock = LockWebSessionFolder(_webSessionPath);
+        _webSessionPath = _privacy.Allows(PrivacyFeature.BrowserFiles) ? InitializeWebSessionPath() : string.Empty;
+        if (_webSessionPath.Length != 0) _webSessionLock = LockWebSessionFolder(_webSessionPath);
         _favoritesFilePath = Path.Combine(dataDirectory, "favorites.json");
         _historyFilePath = Path.Combine(dataDirectory, "history.json");
         _cookiesFilePath = Path.Combine(dataDirectory, SavedCookiesFileName);
-        _settingsFilePath = Path.Combine(dataDirectory, "settings.json");
-        _extensionsRootPath = Directory.CreateDirectory(Path.Combine(dataDirectory, "extensions")).FullName;
+        _settingsDirectory = dataDirectory;
+        if (AllowedSettingsFields != PrivacyFeature.None) Directory.CreateDirectory(dataDirectory);
+        _settingsFilePath = Path.Combine(dataDirectory, SettingsFileName);
+        _extensionsRootPath = Path.Combine(dataDirectory, "extensions");
         _updateReminderFilePath = Path.Combine(dataDirectory, "update-reminder.json");
         _faviconHttpClient.Timeout = TimeSpan.FromSeconds(5);
         // Favicons are downloaded for every page, so a site must not be able to make PhantomHaze buffer an
@@ -578,16 +587,23 @@ public partial class MainForm : Form
         _protectionRestoreTimer.Interval = 1000;
         _protectionRestoreTimer.Tick += OnProtectionRestoreTimerTick;
         _clockTimer.Interval = 1000;
-        _clockTimer.Tick += (_, _) => UpdateClock();
+        _clockTimer.Tick += (_, _) => { UpdateClock(); TickQuota(); };
         _rainbowTimer.Tick += OnRainbowTimerTick;
         _cookieCheckTimer.Tick += OnCookieCheckTimerTick;
         _zoomLogTimer.Tick += OnZoomLogTimerTick;
 
         LoadSettings();
         NormalizeSettings();
+        if (setup is not null)
+        {
+            if (_privacy.Allows(PrivacyFeature.Appearance) && Enum.TryParse(setup.Theme, out AppTheme theme)) _settings.Theme = theme;
+            if (setup.Protocol is string protocol && _privacy.AllowsProtocol(protocol)) _settings.WebViewProtocol = protocol;
+            if (setup.Theme is not null || setup.Protocol is not null) WriteSettingsFile(_settings);
+            if (setup.OpenSettings) Shown += (_, _) => BeginInvoke(new Action(() => OpenSettingsWindow()));
+        }
 
         BuildUi();
-        CleanupStaleExtensionTransactionFiles();
+        if (_privacy.Allows(PrivacyFeature.Extensions)) CleanupStaleExtensionTransactionFiles();
         LoadInstalledExtensions();
         RefreshExtensionSurface();
         _addressBarTextBox.PlaceholderText = NormalizeStartPage(GetEffectiveStartPage());
@@ -604,6 +620,7 @@ public partial class MainForm : Form
             ApplyDpiAwareMetrics();
             UpdateClock();
             _clockTimer.Start();
+            if (_settings.WebViewProtocol == WebProtocolCatalog.HazeGateId) RefreshQuota();
             UpdateRainbowTimer();
             Log($"Logs folder: {_logDirectory}");
             Log($"Web session path: {_webSessionPath}");
@@ -617,10 +634,10 @@ public partial class MainForm : Form
 
             // Session folders an earlier PhantomHaze window could not delete when it closed (WebView2 was still
             // holding them) are removed now, in the background.
-            _ = DeleteStaleWebSessionFoldersAsync();
+            if (_webSessionPath.Length != 0) _ = DeleteStaleWebSessionFoldersAsync();
 
             // Decides at every startup whether the update banner is shown; it runs in the background.
-            _ = CheckForUpdatesAsync();
+            if (_privacy.Allows(PrivacyFeature.Preferences)) _ = CheckForUpdatesAsync();
 
             // A custom font from Google Fonts loads from the local cache (downloading it only the first time).
             _ = ApplyCustomFontAsync();
@@ -875,6 +892,7 @@ public partial class MainForm : Form
     /// <summary>Every log file PhantomHaze has written (the Master Log), oldest first.</summary>
     private List<PhantomLogFile> GetLogFiles()
     {
+        if (!_privacy.Allows(PrivacyFeature.Logs | PrivacyFeature.MasterLog)) return [];
         try
         {
             if (!Directory.Exists(_logDirectory))
@@ -1022,13 +1040,7 @@ public partial class MainForm : Form
 
         try
         {
-            if (!File.Exists(_settingsFilePath))
-            {
-                return;
-            }
-
-            string rawJson = File.ReadAllText(_settingsFilePath);
-            AppSettings? loaded = JsonSerializer.Deserialize<AppSettings>(rawJson);
+            AppSettings? loaded = ReadPermittedSettings();
             if (loaded is null)
             {
                 return;
@@ -1100,7 +1112,7 @@ public partial class MainForm : Form
         NormalizeSettings(_settings);
     }
 
-    private static void NormalizeSettings(AppSettings settings)
+    private void NormalizeSettings(AppSettings settings)
     {
         if (!Enum.IsDefined(settings.Theme))
         {
@@ -1204,6 +1216,7 @@ public partial class MainForm : Form
         }
 
         settings.Extensions = normalizedExtensions;
+        EnforcePrivacy(settings);
     }
 
     private static Dictionary<string, string> CreateSettingValueDictionary(IEnumerable<KeyValuePair<string, string>>? source)
@@ -1358,11 +1371,9 @@ public partial class MainForm : Form
     /// </summary>
     private void WriteSettingsFile(AppSettings settings)
     {
-        string json = JsonSerializer.Serialize(
-            settings,
-            new JsonSerializerOptions { WriteIndented = true });
-
-        WriteFileAtomically(_settingsFilePath, json);
+        if (AllowedSettingsFields == PrivacyFeature.None) return;
+        Directory.CreateDirectory(_settingsDirectory);
+        WriteFileAtomically(_settingsFilePath, SerializePermittedSettings(settings));
         _settingsFileStamp = ReadSettingsFileStamp();
     }
 
@@ -1370,8 +1381,8 @@ public partial class MainForm : Form
     {
         try
         {
-            var info = new FileInfo(_settingsFilePath);
-            return info.Exists ? new SettingsFileStamp(info.LastWriteTimeUtc, info.Length) : null;
+            var info = SettingsSources().FirstOrDefault();
+            return info is not null ? new SettingsFileStamp(info.LastWriteTimeUtc, info.Length) : null;
         }
         catch (Exception)
         {
@@ -1389,12 +1400,7 @@ public partial class MainForm : Form
     {
         try
         {
-            if (!File.Exists(_settingsFilePath))
-            {
-                return null;
-            }
-
-            AppSettings? settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(_settingsFilePath));
+            AppSettings? settings = ReadPermittedSettings();
             if (settings is not null)
             {
                 NormalizeSettings(settings);
@@ -1528,7 +1534,7 @@ public partial class MainForm : Form
 
     private bool IsExtensionActive(LoadedExtension extension)
     {
-        return _settings.ExtensionsEnabled && extension.Installation.Enabled;
+        return _settings.ExtensionsEnabled && extension.Installation.Enabled && _privacy.AllowsExtension(extension.Definition);
     }
 
     private IEnumerable<LoadedExtension> GetEnabledExtensions()
@@ -1538,7 +1544,7 @@ public partial class MainForm : Form
             return Enumerable.Empty<LoadedExtension>();
         }
 
-        return _loadedExtensions.Where(extension => extension.Installation.Enabled);
+        return _loadedExtensions.Where(IsExtensionActive);
     }
 
     private static bool TryParseBooleanSetting(string value, out bool parsed)
@@ -2286,6 +2292,7 @@ public partial class MainForm : Form
 
     private void SaveHistory()
     {
+        if (!_privacy.Allows(PrivacyFeature.History)) return;
         if (!_settings.PersistHistoryAcrossSessions)
         {
             TryDeleteFile(_historyFilePath);
@@ -2445,7 +2452,7 @@ public partial class MainForm : Form
         var menuLayout = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            ColumnCount = 9,
+            ColumnCount = 10,
             RowCount = 1,
             Margin = new Padding(0),
             Padding = new Padding(0),
@@ -2461,6 +2468,8 @@ public partial class MainForm : Form
         menuLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         menuLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         menuLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        menuLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
         menuLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
         menuLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -2567,11 +2576,15 @@ public partial class MainForm : Form
         menuLayout.Controls.Add(_extensionMenuButtonsPanel, 3, 0);
         ConfigureTopBarStyleControls();
 
-        menuLayout.Controls.Add(_menuClockLabel, 4, 0);
-        menuLayout.Controls.Add(_protectionSwitch, 5, 0);
-        menuLayout.Controls.Add(_usersButton, 6, 0);
-        menuLayout.Controls.Add(_settingsButton, 7, 0);
-        menuLayout.Controls.Add(_topBarRevealButton, 8, 0);
+        ConfigureMenuButton(_quotaButton, "Limits");
+        _quotaButton.AccessibleName = "HazeGate page-load limits";
+        _quotaButton.Click += (_, _) => ShowQuotaWindow();
+        menuLayout.Controls.Add(_quotaButton, 4, 0);
+        menuLayout.Controls.Add(_menuClockLabel, 5, 0);
+        menuLayout.Controls.Add(_protectionSwitch, 6, 0);
+        menuLayout.Controls.Add(_usersButton, 7, 0);
+        menuLayout.Controls.Add(_settingsButton, 8, 0);
+        menuLayout.Controls.Add(_topBarRevealButton, 9, 0);
     }
 
     /// <summary>The gear symbol shown on the Settings button.</summary>
@@ -2948,6 +2961,7 @@ public partial class MainForm : Form
 
     private void SnoozeUpdateBanner(UpdateReminderSnoozeOption option)
     {
+        if (PrivacyBlocked(PrivacyFeature.Preferences)) return;
         DateTimeOffset snoozedUntil = option.GetSnoozeEnd(DateTimeOffset.UtcNow);
         _updateBannerPanel.Visible = false;
 
@@ -5296,6 +5310,7 @@ public partial class MainForm : Form
 
     private void ToggleFavoriteForCurrentPage()
     {
+        if (PrivacyBlocked(PrivacyFeature.Favorites)) return;
         string? currentUrl = GetActiveTabUrl();
         if (!TryNormalizeUrl(currentUrl, out string normalizedUrl))
         {
@@ -5381,6 +5396,7 @@ public partial class MainForm : Form
     private void LoadFavorites()
     {
         _favorites.Clear();
+        if (!_privacy.Allows(PrivacyFeature.Favorites)) return;
 
         try
         {
@@ -5424,6 +5440,7 @@ public partial class MainForm : Form
 
     private void SaveFavorites()
     {
+        if (!_privacy.Allows(PrivacyFeature.Favorites)) return;
         try
         {
             string json = JsonSerializer.Serialize(
@@ -5591,12 +5608,18 @@ public partial class MainForm : Form
 
     private void CleanupWebSession()
     {
+        if (_quota is not null) _quota.UsageChanged -= OnQuotaUsage;
+        _quotaWindow?.Close();
+        _quotaNotice?.Close();
         _cookieGeneration++;
         if (NextUser is not null) LogForNextUser = _logBox.Text;
         _updateCheckCancellation.Cancel();
-        SaveSettings();
-        SaveHistory();
-        SaveFavorites();
+        if (!_privacySession.Changing)
+        {
+            SaveSettings();
+            SaveHistory();
+            SaveFavorites();
+        }
 
         _historyEntries.Clear();
         _historyPanel.Visible = false;
@@ -5681,7 +5704,7 @@ public partial class MainForm : Form
         // The session lock is released first (it deletes itself), so the whole folder can go.
         _webSessionLock?.Dispose();
         _webSessionLock = null;
-        TryDeleteDirectoryWithRetry(_webSessionPath);
+        if (_webSessionPath.Length != 0) TryDeleteDirectoryWithRetry(_webSessionPath);
     }
 
     private static void TryDeleteDirectoryWithRetry(string path)
@@ -6114,6 +6137,11 @@ public partial class MainForm : Form
         IReadOnlyCollection<string> referencedFileNames,
         IReadOnlyDictionary<string, string> stagedSourcesById)
     {
+        if (!_privacy.Allows(PrivacyFeature.Extensions))
+        {
+            WriteSettingsFile(newSettings);
+            return;
+        }
         var writes = new List<(string TargetPath, string Source)>();
         foreach (InstalledExtensionEntry entry in newSettings.Extensions)
         {
@@ -6237,6 +6265,7 @@ public partial class MainForm : Form
 
     private void CleanupStaleExtensionTransactionFiles()
     {
+        if (!Directory.Exists(_extensionsRootPath)) return;
         try
         {
             foreach (string stagingPath in Directory.EnumerateFiles(_extensionsRootPath, "*" + ExtensionStagingFileSuffix).ToList())
@@ -6342,11 +6371,12 @@ public partial class MainForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 2,
+            RowCount = 3,
             Padding = ScalePadding(12, 12, 12, 12),
         };
         rootLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         rootLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        rootLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         rootLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, ScaleByDpi(44)));
 
         var settingsTabs = new TabControl
@@ -6561,7 +6591,7 @@ public partial class MainForm : Form
         };
         var protocolsById = new Dictionary<string, WebProtocol>(StringComparer.OrdinalIgnoreCase);
         var protocolOptions = new List<OptionItem<string>>();
-        foreach (WebProtocol protocol in GetAvailableWebProtocols())
+        foreach (WebProtocol protocol in GetAvailableWebProtocols(includeBlockedBuiltIns: true))
         {
             if (!protocolsById.TryAdd(protocol.Id, protocol))
             {
@@ -6571,7 +6601,8 @@ public partial class MainForm : Form
             string label = protocol is ExtensionWebProtocol extensionProtocol
                 ? $"{protocol.DisplayName} (from {extensionProtocol.ExtensionName})"
                 : protocol.DisplayName;
-            if (protocol.GetUnavailableReason() is not null)
+            if (!_privacy.AllowsProtocol(protocol.Id)) label += " (blocked by privacy settings)";
+            else if (protocol.GetUnavailableReason() is not null)
             {
                 label += " - not available";
             }
@@ -6612,7 +6643,7 @@ public partial class MainForm : Form
             if (!protocolsById.TryGetValue(option.Value, out WebProtocol? protocol))
             {
                 protocolDescriptionLabel.Text =
-                    "This protocol comes from an extension that is turned off or not installed. Web View uses WebView2 until it is back.";
+                    "This extension protocol is unavailable. Web View uses the fallback allowed by your privacy settings.";
                 return;
             }
 
@@ -6623,7 +6654,20 @@ public partial class MainForm : Form
                 : $"{protocol.Description}\n\nNot available on this PC: {unavailable}";
         }
 
-        protocolComboBox.SelectedIndexChanged += (_, _) => UpdateProtocolDescription();
+        protocolComboBox.SelectedIndexChanged += (_, _) =>
+        {
+            if (protocolComboBox.SelectedItem is not OptionItem<string> option) return;
+            if (!_privacy.AllowsProtocol(option.Value))
+            {
+                protocolComboBox.SelectedItem = selectedProtocolOption;
+                protocolDescriptionLabel.ForeColor = Color.Firebrick;
+                protocolDescriptionLabel.Text = TyCoPrivacy.BlockedMessage;
+                return;
+            }
+            selectedProtocolOption = option;
+            protocolDescriptionLabel.ForeColor = settingsWindow.ForeColor;
+            UpdateProtocolDescription();
+        };
         UpdateProtocolDescription();
 
         var renderedScriptsCheckBox = new CheckBox
@@ -6673,6 +6717,11 @@ public partial class MainForm : Form
         var inspect = new CheckBox { Text = "Inspect and edit page HTML in Web View", Checked = draftSettings.InspectHtml, AutoSize = true };
         generalLayout.Controls.Add(inspect, 0, 12);
         generalLayout.SetColumnSpan(inspect, 2);
+        foreach (Control control in new Control[] { backgroundRenderComboBox, resourceSaverCheckBox, searchEngineComboBox, startPageTextBox, inspect, renderedScriptsCheckBox })
+            control.Enabled = _privacy.Allows(PrivacyFeature.Preferences);
+        protocolComboBox.Enabled = _privacy.Allows(PrivacyFeature.Preferences) || protocolOptions.Count(option => _privacy.AllowsProtocol(option.Value)) > 1;
+        persistHistoryCheckBox.Enabled = _privacy.Allows(PrivacyFeature.History);
+        persistCookiesCheckBox.Enabled = _privacy.Allows(PrivacyFeature.Cookies | PrivacyFeature.BrowserFiles);
         AddScrollingSettingsLayout(generalTab, generalLayout);
 
         // A built-in protocol that cannot run here is not saved (a missing extension's protocol is kept, see above).
@@ -6814,11 +6863,20 @@ public partial class MainForm : Form
 
         buttonsPanel.Controls.Add(saveButton);
         buttonsPanel.Controls.Add(cancelButton);
+        var privacyButton = new Button { Text = "Change privacy settings", AutoSize = true, Height = ScaleByDpi(30) };
+        privacyButton.Click += (_, _) => EditPrivacy(settingsWindow);
+        buttonsPanel.Controls.Add(privacyButton);
 
         settingsWindow.AcceptButton = saveButton;
         settingsWindow.CancelButton = cancelButton;
         rootLayout.Controls.Add(settingsTabs, 0, 0);
-        rootLayout.Controls.Add(buttonsPanel, 0, 1);
+        var privacyNotice = PrivacyNotice();
+        bool GeneralRestricted() => !_privacy.Allows(PrivacyFeature.Preferences | PrivacyFeature.History | PrivacyFeature.Cookies | PrivacyFeature.HazeGate | PrivacyFeature.BrowserFiles);
+        void ShowPrivacyNotice() => privacyNotice.Visible = settingsTabs.SelectedTab == generalTab && GeneralRestricted();
+        settingsTabs.SelectedIndexChanged += (_, _) => ShowPrivacyNotice();
+        rootLayout.Controls.Add(privacyNotice, 0, 1);
+        ShowPrivacyNotice();
+        rootLayout.Controls.Add(buttonsPanel, 0, 2);
         settingsWindow.Controls.Add(rootLayout);
 
         List<ExtensionListItem> extensionItems = new();
@@ -6941,6 +6999,15 @@ public partial class MainForm : Form
             PhantomExtensionDefinition? definition = selectedItem.Definition;
             if (definition is null)
             {
+                return;
+            }
+
+            if (!_privacy.AllowsExtension(definition))
+            {
+                var blocked = SetupWindow.Stack();
+                blocked.Controls.Add(PrivacyNotice());
+                blocked.Controls.Add(BuildUninstallButtonRow(selectedItem));
+                extensionSettingsPanel.Controls.Add(blocked);
                 return;
             }
 
@@ -7151,7 +7218,7 @@ public partial class MainForm : Form
             {
                 ExtensionListItem item = extensionItems[index];
                 extensionsListBox.Items.Add(item);
-                extensionsListBox.SetItemChecked(index, item.Installation.Enabled);
+                extensionsListBox.SetItemChecked(index, item.Installation.Enabled && item.Definition is { } definition && _privacy.AllowsExtension(definition));
             }
 
             int selectedIndex = -1;
@@ -7195,7 +7262,15 @@ public partial class MainForm : Form
                 return;
             }
 
-            extensionItems[eventArgs.Index].Installation.Enabled = eventArgs.NewValue == CheckState.Checked;
+            var item = extensionItems[eventArgs.Index];
+            if (eventArgs.NewValue == CheckState.Checked && item.Definition is { } definition && !_privacy.AllowsExtension(definition))
+            {
+                eventArgs.NewValue = CheckState.Unchecked;
+                extensionStatusLabel.ForeColor = Color.Firebrick;
+                extensionStatusLabel.Text = TyCoPrivacy.BlockedMessage;
+                return;
+            }
+            item.Installation.Enabled = eventArgs.NewValue == CheckState.Checked;
         };
 
         importExtensionButton.Click += (_, _) =>
@@ -7218,6 +7293,12 @@ public partial class MainForm : Form
                 string rawSource = File.ReadAllText(picker.FileName);
                 string sourceName = Path.GetFileName(picker.FileName);
                 PhantomExtensionDefinition definition = PhextParser.Parse(rawSource, sourceName);
+                if (!_privacy.AllowsExtension(definition))
+                {
+                    extensionStatusLabel.ForeColor = Color.Firebrick;
+                    extensionStatusLabel.Text = TyCoPrivacy.BlockedMessage;
+                    return;
+                }
 
                 InstalledExtensionEntry? existing = draftSettings.Extensions.FirstOrDefault(entry =>
                     entry.Id.Equals(definition.Id, StringComparison.OrdinalIgnoreCase));
@@ -7284,13 +7365,18 @@ public partial class MainForm : Form
         };
 
         RefreshExtensionDraftList();
+        if (!_privacy.Allows(PrivacyFeature.Extensions))
+        {
+            extensionsLayout.Enabled = false;
+            extensionsTab.Controls.Add(PrivacyNotice());
+        }
 
         ApplyDialogTheme(settingsWindow);
         ApplyAppFontToDialog(settingsWindow);
         RegisterProtectedAuxiliaryWindow(settingsWindow, "Settings");
 
         DialogResult result = settingsWindow.ShowDialog(this);
-        if (NextUser is not null)
+        if (_privacySession.Changing || NextUser is not null)
         {
             Close();
             return;
@@ -7392,6 +7478,7 @@ public partial class MainForm : Form
         int previousCookieRetention = _settings.CookieRetentionDays;
 
         _settings = newSettings;
+        UpdateQuotaButton();
         RefreshFavoritesBar();
         RefreshInspector();
         LoadInstalledExtensions(extension =>
@@ -7405,7 +7492,7 @@ public partial class MainForm : Form
         {
             SaveHistory();
         }
-        else
+        else if (_privacy.Allows(PrivacyFeature.History))
         {
             TryDeleteFile(_historyFilePath);
         }
@@ -7541,6 +7628,7 @@ public partial class MainForm : Form
 
     private void Log(string message)
     {
+        if (!_privacy.Allows(PrivacyFeature.Logs) || _privacySession.Changing || IsDisposed) return;
         string entry = $"[{DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture)}] {message}{Environment.NewLine}";
         AppendLogEntryToUi(entry);
 

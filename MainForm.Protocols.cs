@@ -21,6 +21,7 @@ public partial class MainForm
         }
 
         public string SessionDirectory => _form._webSessionPath;
+        public HazeGateQuota HazeGateQuota => _form._quota ?? throw new InvalidOperationException(TyCoPrivacy.BlockedMessage);
 
         public void Log(string message) => _form.Log(message);
 
@@ -71,10 +72,10 @@ public partial class MainForm
     // ---- Choosing a protocol -------------------------------------------------------------------------------------
 
     /// <summary>The built-in protocols followed by the protocols enabled extensions add (protocol.add).</summary>
-    private List<WebProtocol> GetAvailableWebProtocols()
+    private List<WebProtocol> GetAvailableWebProtocols(bool includeBlockedBuiltIns = false)
     {
         BuiltInProtocolSettings settings = GetBuiltInProtocolSettings(_settings);
-        var protocols = new List<WebProtocol>(WebProtocolCatalog.CreateBuiltIn(settings));
+        var protocols = WebProtocolCatalog.CreateBuiltIn(settings).Where(p => includeBlockedBuiltIns || _privacy.AllowsProtocol(p.Id)).ToList();
         foreach (LoadedExtension extension in GetEnabledExtensions())
         {
             foreach (PhantomExtensionProtocolDefinition definition in extension.Definition.Protocols)
@@ -89,9 +90,9 @@ public partial class MainForm
     }
 
     /// <summary>What the built-in protocols are configured with.</summary>
-    private static BuiltInProtocolSettings GetBuiltInProtocolSettings(AppSettings settings)
+    private BuiltInProtocolSettings GetBuiltInProtocolSettings(AppSettings settings)
     {
-        return new BuiltInProtocolSettings(settings.RenderedPageScriptsEnabled);
+        return new BuiltInProtocolSettings(settings.RenderedPageScriptsEnabled, !_privacy.Allows(PrivacyFeature.BrowserFiles));
     }
 
     /// <summary>
@@ -101,12 +102,13 @@ public partial class MainForm
     private WebProtocol ResolveSelectedWebProtocol()
     {
         string id = _settings.WebViewProtocol;
-        if (id.Equals(WebProtocolCatalog.WebView2Id, StringComparison.OrdinalIgnoreCase))
+        if (_privacy.Allows(PrivacyFeature.BrowserFiles) && id.Equals(WebProtocolCatalog.WebView2Id, StringComparison.OrdinalIgnoreCase))
         {
             return WebProtocolCatalog.Default;
         }
 
-        WebProtocol? protocol = GetAvailableWebProtocols().FirstOrDefault(candidate => candidate.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+        var available = GetAvailableWebProtocols();
+        WebProtocol? protocol = available.FirstOrDefault(candidate => candidate.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
         string? problem = protocol is null
             ? "it is not available (the extension that adds it may be turned off or uninstalled)"
             : protocol.GetUnavailableReason();
@@ -115,12 +117,13 @@ public partial class MainForm
             return protocol;
         }
 
+        WebProtocol fallback = available.First(p => p.Id == _privacy.FallbackProtocol);
         if (_reportedProtocolFallbacks.Add($"{id}\n{problem}"))
         {
-            Log($"The Web View protocol \"{NormalizeForLog(protocol?.DisplayName ?? id)}\" cannot be used, so WebView2 is used instead: {NormalizeForLog(problem)}");
+            Log($"The Web View protocol \"{NormalizeForLog(protocol?.DisplayName ?? id)}\" cannot be used, so {fallback.DisplayName} is used instead: {NormalizeForLog(problem)}");
         }
 
-        return WebProtocolCatalog.Default;
+        return fallback;
     }
 
     private void LogSelectedWebViewProtocol()
@@ -261,6 +264,7 @@ public partial class MainForm
     /// </summary>
     private Task<CoreWebView2Environment> GetWebView2EnvironmentAsync(string? proxyServer)
     {
+        if (!_privacy.Allows(PrivacyFeature.BrowserFiles)) throw new InvalidOperationException(TyCoPrivacy.BlockedMessage);
         if (proxyServer is null)
         {
             if (_defaultEnvironmentTask is null || _defaultEnvironmentTask.IsFaulted || _defaultEnvironmentTask.IsCanceled)

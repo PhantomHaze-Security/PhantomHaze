@@ -318,6 +318,7 @@ internal static class GoogleFontLoader
         }
 
         (GoogleFontFace regular, GoogleFontFace? bold) = choice.Value;
+        cancellationToken.ThrowIfCancellationRequested();
         Directory.CreateDirectory(cacheDirectory);
         string key = GetCacheKey(cssUrl);
         string regularFile = $"{key}-regular{GetFontExtension(regular.Url)}";
@@ -341,8 +342,13 @@ internal static class GoogleFontLoader
         var record = new CacheRecord { Family = regular.Family, CssUrl = cssUrl, RegularFile = regularFile, BoldFile = boldFile };
         string recordPath = Path.Combine(cacheDirectory, $"{key}.json");
         string tempPath = recordPath + $".{Guid.NewGuid():N}.tmp";
-        await File.WriteAllTextAsync(tempPath, JsonSerializer.Serialize(record), cancellationToken);
-        File.Move(tempPath, recordPath, overwrite: true);
+        try
+        {
+            await File.WriteAllTextAsync(tempPath, JsonSerializer.Serialize(record), cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(tempPath, recordPath, overwrite: true);
+        }
+        finally { File.Delete(tempPath); }
 
         return new GoogleFontFiles
         {
@@ -393,6 +399,7 @@ internal static class GoogleFontLoader
         try
         {
             await File.WriteAllBytesAsync(tempPath, bytes, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(tempPath, path, overwrite: true);
         }
         finally

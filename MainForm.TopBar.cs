@@ -191,6 +191,7 @@ public partial class MainForm
     /// </summary>
     private void ApplyTopBarStyle()
     {
+        UpdateQuotaButton();
         TopBarStyle style = CurrentTopBarStyle;
         bool firstTime = _appliedTopBarStyle is null;
         bool styleChanged = _appliedTopBarStyle != style;

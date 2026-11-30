@@ -17,10 +17,11 @@ namespace PhantomHaze;
 /// </summary>
 internal sealed class HtmlRendererWebProtocol : WebProtocol
 {
-    public HtmlRendererWebProtocol(string? proxyServer = null, bool scriptsEnabled = true)
+    public HtmlRendererWebProtocol(string? proxyServer = null, bool scriptsEnabled = true, bool memoryOnly = false)
     {
         ProxyServer = proxyServer;
         ScriptsEnabled = scriptsEnabled;
+        MemoryOnly = memoryOnly;
     }
 
     /// <summary>The proxy server of an extension protocol (pages, images and stylesheets all go through it), or null.</summary>
@@ -28,13 +29,15 @@ internal sealed class HtmlRendererWebProtocol : WebProtocol
 
     /// <summary>Pages run their JavaScript (Settings -> General).</summary>
     public bool ScriptsEnabled { get; }
+    private bool MemoryOnly { get; }
 
     public override string Id => WebProtocolCatalog.HtmlRendererId;
 
     public override string DisplayName => "HTMLRenderer";
 
-    public override string Description =>
-        "Downloads each page with curl and draws it with HTML Renderer, without WebView2. Pages run their JavaScript (with " +
+    public override string Description => MemoryOnly
+        ? "Downloads pages into memory and draws them with HTMLRenderer. No browser session files are created."
+        : "Downloads each page with curl and draws it with HTML Renderer, without WebView2. Pages run their JavaScript (with " +
         "Jint, a JavaScript engine written in C#) and modern CSS - variables, media queries, flex and grid layouts - is " +
         "converted into what HTML Renderer can draw. Lighter than WebView2, but complex sites may look simpler. " +
         "Extensions' web.css styles and web.script scripts apply.";
@@ -45,7 +48,7 @@ internal sealed class HtmlRendererWebProtocol : WebProtocol
 
     public override string? GetUnavailableReason()
     {
-        return CurlTool.ExecutablePath is null
+        return !MemoryOnly && CurlTool.ExecutablePath is null
             ? $"curl.exe was not found in {Environment.SystemDirectory} (it ships with Windows 10 version 1803 and later)."
             : null;
     }
@@ -100,6 +103,17 @@ internal sealed class CurlPageTransport : IRenderedPageTransport
         if (!Uri.TryCreate(request.Url, UriKind.Absolute, out Uri? requested) || !WebProtocolPage.IsWebAddress(request.Url))
         {
             throw new HtmlRendererLoadException("The HTMLRenderer protocol only opens http:// and https:// addresses.");
+        }
+
+        if (folder.Length == 0)
+        {
+            var document = await FetchAsync(new PageResourceRequest(request.Url, PageResourceKind.Frame)
+            {
+                Method = request.Method, Body = request.Body, ContentType = request.ContentType, Referrer = request.Referrer,
+                SendCookies = true, MaximumBytes = MaximumDocumentBytes,
+            }, cancellationToken);
+            if (document is null) throw new HtmlRendererLoadException("The page was blocked, exceeded 10 MB or could not be downloaded.");
+            return new FetchedDocument(document.Url, document.Status, document.ContentType, document.Body);
         }
 
         string curl = CurlTool.ExecutablePath

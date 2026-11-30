@@ -40,18 +40,26 @@ internal sealed class PhantomUserStore
     private readonly string _manifest;
     public string Root => _root;
 
-    public PhantomUserStore(string root)
+    private readonly bool _allowProfiles;
+
+    public PhantomUserStore(string root, bool allowProfiles)
     {
+        _allowProfiles = allowProfiles;
         _root = root;
         _profiles = Path.Combine(root, "profiles");
         _manifest = Path.Combine(_profiles, "users.json");
-        Directory.CreateDirectory(_profiles);
+        if (allowProfiles) Directory.CreateDirectory(_profiles);
     }
 
-    public string DirectoryFor(Guid id) => id == Guid.Empty ? _root : Path.Combine(_profiles, id.ToString("N"));
+    public string DirectoryFor(Guid id) => !_allowProfiles ? Path.Combine(_root, "unprofiled") : id == Guid.Empty ? _root : Path.Combine(_profiles, id.ToString("N"));
 
-    public (PhantomUsers State, PhantomUser User, FileStream Lease) Open(PhantomUser? requested)
+    public (PhantomUsers State, PhantomUser User, FileStream? Lease) Open(PhantomUser? requested)
     {
+        if (!_allowProfiles)
+        {
+            var guest = EmptyState();
+            return (guest, guest.Default, null);
+        }
         using var gate = LockManifest();
         PhantomUsers state = CleanRetired(Read());
         PhantomUser user = state.Users.FirstOrDefault(u => u.Id == requested?.Id && u.PinHash == requested.PinHash) ?? state.Default;
@@ -72,10 +80,11 @@ internal sealed class PhantomUserStore
         }
     }
 
+    private static PhantomUsers EmptyState() => new(false, Guid.Empty, [new(Guid.Empty, "Master")], [], 0);
+
     public PhantomUsers Read()
     {
-        if (!File.Exists(_manifest))
-            return new(false, Guid.Empty, [new(Guid.Empty, "Master")], [], 0);
+        if (!_allowProfiles || !File.Exists(_manifest)) return EmptyState();
         using var stream = new FileStream(_manifest, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         var state = JsonSerializer.Deserialize<PhantomUsers>(stream) ?? throw new InvalidDataException("The user list could not be read.");
         Validate(state);
@@ -94,6 +103,7 @@ internal sealed class PhantomUserStore
 
     public PhantomUsers Save(PhantomUsers proposed, FileStream? currentWindow = null)
     {
+        if (!_allowProfiles) throw new IOException(TyCoPrivacy.BlockedMessage);
         using var gate = LockManifest();
         PhantomUsers previous = Read();
         if (previous.Revision != proposed.Revision)
@@ -123,6 +133,7 @@ internal sealed class PhantomUserStore
 
     public void FinishSession()
     {
+        if (!_allowProfiles) return;
         using var gate = LockManifest();
         CleanRetired(Read());
     }
@@ -172,6 +183,7 @@ internal sealed class PhantomUserStore
             File.Delete(Path.Combine(_root, name));
             foreach (string backup in Directory.EnumerateFiles(_root, name + ".unreadable-*")) File.Delete(backup);
         }
+        foreach (string path in Directory.EnumerateFiles(_root, "settings.scope-*.json*")) File.Delete(path);
         foreach (string name in new[] { "extensions", "fonts" })
         {
             string directory = Path.Combine(_root, name);
