@@ -152,6 +152,7 @@ internal sealed partial class RenderedWebProtocolPage : WebProtocolPage
     private int _loadSequence;
     private int _renderSequence;
     private bool _initialized;
+    private HazeGateWaitPage? _quotaPage;
     private bool _windowGuard;
     private bool _positioningFields;
     private bool _fieldLayoutPending;
@@ -365,6 +366,8 @@ internal sealed partial class RenderedWebProtocolPage : WebProtocolPage
 
     private void CancelLoad()
     {
+        _quotaPage?.Dispose();
+        _quotaPage = null;
         _loadCancellation?.Cancel();
         _loadCancellation?.Dispose();
         _loadCancellation = null;
@@ -375,12 +378,28 @@ internal sealed partial class RenderedWebProtocolPage : WebProtocolPage
 
     private async Task LoadAsync(PageRequest request, HistoryUpdate historyUpdate, int sequence, CancellationToken cancellationToken, string? editedHtml, IPageResourceFetcher resources)
     {
-        string folder = Path.Combine(Host.SessionDirectory, "htmlrenderer", _folderName);
+        string folder = Host.SessionDirectory.Length == 0 ? "" : Path.Combine(Host.SessionDirectory, "htmlrenderer", _folderName);
         FetchedDocument fetched;
         try
         {
             fetched = editedHtml is null ? await _transport.FetchDocumentAsync(request, Host, folder, cancellationToken)
                 : new FetchedDocument(request.Url, 200, "text/html; charset=utf-8", System.Text.Encoding.UTF8.GetBytes(editedHtml));
+        }
+        catch (HazeGateWaitException ex)
+        {
+            if (!IsCurrentLoad(sequence) || cancellationToken.IsCancellationRequested) return;
+            _sourceHtml = null;
+            IsInspectorPreview = false;
+            string title = HazeGateWaitPage.TitlePrefix + HazeGateUsage.Countdown(ex.Usage.BlockedUntil);
+            ShowStaticDocument(HtmlRendererDocumentBuilder.BuildMessagePage(request.Url, title, "", isSuccess: false), historyUpdate);
+            if (!IsCurrentLoad(sequence)) return;
+            _quotaPage = new HazeGateWaitPage(ex.Usage.BlockedUntil, () =>
+            {
+                if (IsCurrentLoad(sequence)) StartLoad(ex.Request, HistoryUpdate.ReplaceCurrent);
+            });
+            _panel.Controls.Add(_quotaPage);
+            _quotaPage.BringToFront();
+            return;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1651,7 +1670,7 @@ internal sealed partial class RenderedWebProtocolPage : WebProtocolPage
         _documentCancellation.Dispose();
         DisposeImagesLater(_images);
         _images = new Dictionary<string, Task<Image?>>(StringComparer.Ordinal);
-        if (_isEmbeddedFrame) return;
+        if (_isEmbeddedFrame || Host.SessionDirectory.Length == 0) return;
         try
         {
             Directory.Delete(Path.Combine(Host.SessionDirectory, "htmlrenderer", _folderName), recursive: true);

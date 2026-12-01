@@ -64,6 +64,8 @@ internal interface IWebProtocolHost
     /// <summary>This run's private folder for temporary web data. It is deleted when PhantomHaze closes.</summary>
     string SessionDirectory { get; }
 
+    HazeGateQuota HazeGateQuota { get; }
+
     /// <summary>The shared WebView2 environment or, with a proxy server, a separate one that is only used for that proxy.</summary>
     Task<CoreWebView2Environment> GetWebView2EnvironmentAsync(string? proxyServer);
 
@@ -420,7 +422,7 @@ internal abstract class WebProtocolPage : IDisposable
 }
 
 /// <summary>The settings built-in protocols are configured with (Settings -> General).</summary>
-internal sealed record BuiltInProtocolSettings(bool RenderedPageScriptsEnabled)
+internal sealed record BuiltInProtocolSettings(bool RenderedPageScriptsEnabled, bool MemoryOnly = false)
 {
     public static BuiltInProtocolSettings Default { get; } = new(true);
 }
@@ -443,7 +445,7 @@ internal static class WebProtocolCatalog
     public static IReadOnlyList<WebProtocol> CreateBuiltIn(BuiltInProtocolSettings settings) =>
     [
         new WebView2WebProtocol(),
-        new HtmlRendererWebProtocol(null, settings.RenderedPageScriptsEnabled),
+        new HtmlRendererWebProtocol(null, settings.RenderedPageScriptsEnabled, settings.MemoryOnly),
         new HazeGateWebProtocol(settings.RenderedPageScriptsEnabled),
         new LegacyWebProtocol(),
     ];
@@ -461,7 +463,7 @@ internal static class WebProtocolCatalog
     {
         return engine switch
         {
-            PhantomExtensionProtocolEngine.HtmlRenderer => new HtmlRendererWebProtocol(proxyServer, settings.RenderedPageScriptsEnabled),
+            PhantomExtensionProtocolEngine.HtmlRenderer => new HtmlRendererWebProtocol(proxyServer, settings.RenderedPageScriptsEnabled, settings.MemoryOnly),
             PhantomExtensionProtocolEngine.Legacy => new LegacyWebProtocol(),
             _ => new WebView2WebProtocol(proxyServer),
         };

@@ -2,6 +2,7 @@
 
 const { createHash, timingSafeEqual } = require('node:crypto');
 const { handleRequest, toHttpResponse } = require('./src/lib/handler');
+const { pageQuota, dynamoStore } = require('./src/lib/quota');
 
 // Synchronous Lambda invocations allow 6 MiB including the serialized proxy envelope.
 const MAX_RESPONSE_BYTES = 6 * 1024 * 1024 - 1024;
@@ -36,7 +37,10 @@ async function handler(event) {
   const method = event.requestContext.http.method;
   const body = Buffer.from(event.body || '', event.isBase64Encoded ? 'base64' : 'utf8');
   try {
-    const answer = await handleRequest({ method, body });
+    const answer = await handleRequest({ method, body }, {
+      includeUsage: headers['x-hazegate-usage'] === '1',
+      getQuota: () => pageQuota(dynamoStore(), event.requestContext.http.sourceIp, token),
+    });
     return boundedResponse(answer, headers['accept-encoding']);
   } catch {
     console.error('HazeGate request failed', event.requestContext.requestId);

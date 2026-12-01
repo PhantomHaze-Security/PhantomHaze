@@ -9,6 +9,19 @@ Resources:
       GenerateSecretString:
         PasswordLength: 48
         ExcludePunctuation: true
+  PageQuotas:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: client
+          AttributeType: S
+      KeySchema:
+        - AttributeName: client
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expires
+        Enabled: true
   Gateway:
     Type: AWS::Serverless::HttpApi
     Properties:
@@ -24,8 +37,16 @@ Resources:
       Runtime: nodejs22.x
       Timeout: 28
       MemorySize: 768
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+              Resource: !GetAtt PageQuotas.Arn
       Environment:
         Variables:
+          HAZEGATE_QUOTA_TABLE: !Ref PageQuotas
           HAZEGATE_TOKEN: !Sub '{{resolve:secretsmanager:${ClientToken}:SecretString}}'
       Events:
         Status:

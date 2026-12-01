@@ -54,14 +54,16 @@ internal sealed class HazeGateWebProtocol : WebProtocol
 /// <summary>Something went wrong between PhantomHaze and the HazeGate function (the message is for people).</summary>
 internal sealed class HazeGateException : Exception
 {
-    public HazeGateException(string message, int statusCode = 0)
+    public HazeGateException(string message, int statusCode = 0, HazeGateUsage? quota = null)
         : base(message)
     {
         StatusCode = statusCode;
+        Quota = quota;
     }
 
     /// <summary>The function's HTTP status, or 0 when it could not be reached.</summary>
     public int StatusCode { get; }
+    public HazeGateUsage? Quota { get; }
 }
 
 /// <summary>A request to the HazeGate function (version 1 of its protocol).</summary>
@@ -84,6 +86,7 @@ internal sealed class HazeGateRequest
     public string Accept { get; init; } = "*/*";
     public IReadOnlyList<KeyValuePair<string, string>>? Headers { get; init; }
     public bool Bundle { get; init; }
+    public string? Continuation { get; init; }
     public int MaximumBytes { get; init; } = 8 * 1024 * 1024;
 
     public byte[] ToJson()
@@ -96,6 +99,7 @@ internal sealed class HazeGateRequest
             writer.WriteString("mode", Mode);
             writer.WriteString("url", Url);
             writer.WriteString("method", Method);
+            if (Continuation is not null) writer.WriteString("continuation", Continuation);
             if (Body is not null)
             {
                 writer.WriteBase64String("body", Body);
@@ -164,6 +168,24 @@ internal sealed class HazeGateResponse
     public byte[] Body { get; init; } = Array.Empty<byte>();
     public IReadOnlyList<HazeGateResource> Resources { get; init; } = Array.Empty<HazeGateResource>();
 
+    public string? Continuation { get; init; }
+    public HazeGateUsage? Quota { get; init; }
+
+    internal static HazeGateUsage? ReadQuota(JsonElement root)
+    {
+        if (!root.TryGetProperty("quota", out var quota) || quota.ValueKind != JsonValueKind.Object) return null;
+        LoadWindow? Read(string name, int limit, TimeSpan period)
+        {
+            if (!quota.TryGetProperty(name, out var item) || item.ValueKind != JsonValueKind.Object ||
+                !item.TryGetProperty("used", out var count) || count.ValueKind != JsonValueKind.Number || !count.TryGetInt32(out int used) ||
+                !item.TryGetProperty("nextMs", out var ms) || ms.ValueKind != JsonValueKind.Number || !ms.TryGetInt32(out int next) ||
+                used < 0 || used > limit || next < 0 || next > period.TotalMilliseconds) return null;
+            return new LoadWindow(used, limit, DateTimeOffset.UtcNow.AddMilliseconds(next));
+        }
+        return Read("short", HazeGateQuota.ShortLimit, HazeGateQuota.ShortPeriod) is { } shortWindow &&
+            Read("long", HazeGateQuota.LongLimit, HazeGateQuota.LongPeriod) is { } longWindow ? new(shortWindow, longWindow) : null;
+    }
+
     public static HazeGateResponse Parse(byte[] json)
     {
         using JsonDocument document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 16 });
@@ -212,6 +234,8 @@ internal sealed class HazeGateResponse
 
         return new HazeGateResponse
         {
+            Quota = ReadQuota(root),
+            Continuation = root.TryGetProperty("continuation", out var ticket) && ticket.ValueKind == JsonValueKind.String ? ticket.GetString() : null,
             Url = GetString(root, "url"),
             Status = GetInt(root, "status"),
             StatusText = GetString(root, "statusText"),
@@ -318,7 +342,17 @@ internal static class HazeGateClient
 
         if (status != HttpStatusCode.OK)
         {
-            throw new HazeGateException(DescribeFailure((int)status, answer), (int)status);
+            HazeGateUsage? quota = null;
+            if (status == HttpStatusCode.TooManyRequests)
+            {
+                try
+                {
+                    using var error = JsonDocument.Parse(answer);
+                    if (error.RootElement.ValueKind == JsonValueKind.Object) quota = HazeGateResponse.ReadQuota(error.RootElement);
+                }
+                catch (JsonException) { /* Generic API Gateway throttling has no page quota. */ }
+            }
+            throw new HazeGateException(DescribeFailure((int)status, answer), (int)status, quota);
         }
 
         try
@@ -329,6 +363,19 @@ internal static class HazeGateClient
         {
             throw new HazeGateException("The HazeGate function sent an answer PhantomHaze does not understand. Is the address the HazeGate function's?");
         }
+    }
+
+    public static async Task<HazeGateUsage?> ReadUsageAsync(CancellationToken cancellationToken)
+    {
+        if (!Uri.TryCreate(HazeGateConnection.Address, UriKind.Absolute, out var endpoint) ||
+            endpoint.Scheme != Uri.UriSchemeHttps || endpoint.UserInfo.Length != 0 || HazeGateConnection.Token.Length == 0) return null;
+        using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
+        AddHeaders(request, HazeGateConnection.Token);
+        request.Headers.Add("X-HazeGate-Usage", "1");
+        using var response = await Client.SendAsync(request, cancellationToken);
+        if (!response.IsSuccessStatusCode) return null;
+        using var json = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(cancellationToken));
+        return json.RootElement.ValueKind == JsonValueKind.Object ? HazeGateResponse.ReadQuota(json.RootElement) : null;
     }
 
     private static void AddHeaders(HttpRequestMessage message, string token)
@@ -436,6 +483,8 @@ internal sealed class HazeGatePageTransport : IRenderedPageTransport
             string? contentType = request.ContentType;
             string? referrer = request.Referrer;
             string current = requested.GetLeftPart(UriPartial.Query);
+            long reservation = 0;
+            string? continuation = null;
             for (int redirects = 0; ; redirects++)
             {
                 if (_rules.IsBlocked(current, out string blockedBy))
@@ -444,6 +493,7 @@ internal sealed class HazeGatePageTransport : IRenderedPageTransport
                     return FetchedDocument.FromMessage(HtmlRendererDocumentBuilder.BuildMessagePage(current, "Blocked by an extension", $"This address is blocked by {blockedBy}.", isSuccess: false));
                 }
 
+                if (redirects == 0) reservation = host.HazeGateQuota.Reserve(request);
                 var address = new Uri(current);
                 HazeGateResponse response;
                 try
@@ -456,15 +506,26 @@ internal sealed class HazeGatePageTransport : IRenderedPageTransport
                         Cookie = Cookies.GetCookieHeader(address) is { Length: > 0 } cookie ? cookie : null,
                         Referrer = referrer,
                         Accept = PageEngineDefaults.AcceptHtml,
+                        Continuation = continuation,
                         Bundle = true,
                         MaximumBytes = MaximumDocumentBytes,
                     }, cancellation.Token);
+                }
+                catch (HazeGateException ex) when (ex.Quota is { } usage)
+                {
+                    cancellation.Token.ThrowIfCancellationRequested();
+                    host.HazeGateQuota.ObserveGateway(usage, redirects == 0 ? reservation : 0);
+                    var pending = new PageRequest(current + fragment) { Method = method, Body = body, ContentType = contentType, Referrer = referrer };
+                    throw new HazeGateWaitException(usage, pending);
                 }
                 catch (HazeGateException ex)
                 {
                     throw new HtmlRendererLoadException(ex.Message);
                 }
 
+                cancellation.Token.ThrowIfCancellationRequested();
+                if (response.Quota is { } usageNow) host.HazeGateQuota.ObserveGateway(usageNow);
+                continuation = response.Continuation;
                 StoreCookies(address, response.SetCookies);
                 if (response.Status is 301 or 302 or 303 or 307 or 308 && response.Location is string location)
                 {

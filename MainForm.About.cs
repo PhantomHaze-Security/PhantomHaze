@@ -129,6 +129,8 @@ public partial class MainForm
         var downloadButton = new Button { Text = "Download all logs (.zip)…", AutoSize = true, Height = ScaleByDpi(30), Margin = ScalePadding(0, 0, 8, 4) };
         var deleteButton = new Button { Text = "Delete all logs", AutoSize = true, Height = ScaleByDpi(30), Margin = ScalePadding(0, 0, 8, 4) };
         var copyButton = new Button { Text = "Copy technical details", AutoSize = true, Height = ScaleByDpi(30), Margin = ScalePadding(0, 0, 0, 4) };
+        downloadButton.Enabled = deleteButton.Enabled = _privacy.Allows(PrivacyFeature.Logs | PrivacyFeature.MasterLog);
+        if (!downloadButton.Enabled) AddSpanning(PrivacyNotice());
         buttons.Controls.Add(downloadButton);
         buttons.Controls.Add(deleteButton);
         buttons.Controls.Add(copyButton);

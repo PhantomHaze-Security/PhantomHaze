@@ -509,6 +509,37 @@ internal sealed class PhantomExtensionDefinition
     public List<PhantomExtensionUiSvgDefinition> UiSvgs { get; } = new();
     public List<PhantomExtensionUiShapeDefinition> UiShapes { get; } = new();
 
+    // Definitions are fully populated by the parser before first use. Cache the capability check
+    // because request filters consult enabled extensions for each downloaded resource.
+    private bool? _requiresCloudAccess;
+    public bool RequiresCloudAccess => _requiresCloudAccess ??= Protocols.Any(p => p.ProxyServer is not null ||
+        !WebProtocolAddressTemplate.TryCreate(p.AddressTemplate, out var template, out _) || !template.IsDirect) ||
+        StartPageOverride.Length > 0 || MenuItems.Any(item => item.Action?.Kind == PhantomExtensionActionKind.Url ||
+            item.Options.Any(option => option.Action.Kind == PhantomExtensionActionKind.Url)) ||
+        WebScripts.Any(script => !script.IsCss || !IsLocalCss(script.Content)) ||
+        (Ui.HasUi && !IsLocalMarkup(Ui.Html)) || Pages.Any(page => !IsLocalMarkup(page.Html));
+
+    // A passive stylesheet cannot request resources through functions, imports or substituted settings.
+    private static bool IsLocalCss(string css) => !css.Contains("{{", StringComparison.Ordinal) &&
+        css.All(c => char.IsAsciiLetterOrDigit(c) || char.IsWhiteSpace(c) || "#.,:;{}-%!>*+_".Contains(c));
+
+    private static bool IsLocalMarkup(string html)
+    {
+        using var document = new AngleSharp.Html.Parser.HtmlParser().ParseDocument(html);
+        foreach (var element in document.All)
+        {
+            if (element.LocalName is not ("html" or "head" or "body" or "title" or "style" or
+                "main" or "section" or "article" or "header" or "footer" or "div" or "span" or
+                "p" or "br" or "hr" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" or
+                "b" or "i" or "strong" or "em" or "small" or "ul" or "ol" or "li" or "pre" or "code" or
+                "table" or "thead" or "tbody" or "tr" or "th" or "td")) return false;
+            if (element.LocalName == "style" && !IsLocalCss(element.TextContent)) return false;
+            if (element.Attributes.Any(attribute => attribute.Name is not ("id" or "class" or "title" or "lang" or "dir") &&
+                !(attribute.Name == "style" && IsLocalCss(attribute.Value)))) return false;
+        }
+        return true;
+    }
+
     public bool HasUiCustomizations => UiEdits.Count > 0 || UiSvgs.Count > 0 || UiShapes.Count > 0;
 
     public static (string Name, string? Icon, string Conflict) ResolveAppBranding(IReadOnlyList<PhantomExtensionDefinition> enabled)

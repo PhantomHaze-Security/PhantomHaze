@@ -63,14 +63,14 @@ internal static class PhantomSettingsPackage
         string appVersion,
         string settingsJson,
         IReadOnlyDictionary<string, string> extensionSourcesByFileName,
-        IReadOnlyList<PhantomLogFile> logs)
+        IReadOnlyList<PhantomLogFile>? logs)
     {
         var manifest = new PhantomSettingsPackageManifest
         {
             AppVersion = appVersion,
             ExportedAtUtc = DateTimeOffset.UtcNow,
             ExtensionCount = extensionSourcesByFileName.Count,
-            LogFileCount = logs.Count,
+            LogFileCount = logs?.Count ?? 0,
         };
 
         WriteArchiveAtomically(path, archive =>
@@ -82,7 +82,7 @@ internal static class PhantomSettingsPackage
                 WriteTextEntry(archive, ExtensionsFolder + fileName, source);
             }
 
-            AddLogs(archive, LogsFolder, logs, appVersion);
+            if (logs is not null) AddLogs(archive, LogsFolder, logs, appVersion);
         });
     }
 
