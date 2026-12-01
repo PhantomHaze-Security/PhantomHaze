@@ -22,6 +22,8 @@ public partial class MainForm
 
         public string SessionDirectory => _form._webSessionPath;
         public HazeGateQuota HazeGateQuota => _form._quota ?? throw new InvalidOperationException(TyCoPrivacy.BlockedMessage);
+        public IReadOnlyList<HazeGateProtocolOption> GetHazeGateAlternatives() => _form.GetHazeGateAlternatives();
+        public Task SwitchHazeGateProtocolAsync(string id) => _form.SwitchHazeGateProtocolAsync(id);
 
         public void Log(string message) => _form.Log(message);
 

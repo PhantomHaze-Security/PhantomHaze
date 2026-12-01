@@ -65,6 +65,8 @@ internal interface IWebProtocolHost
     string SessionDirectory { get; }
 
     HazeGateQuota HazeGateQuota { get; }
+    IReadOnlyList<HazeGateProtocolOption> GetHazeGateAlternatives();
+    Task SwitchHazeGateProtocolAsync(string id);
 
     /// <summary>The shared WebView2 environment or, with a proxy server, a separate one that is only used for that proxy.</summary>
     Task<CoreWebView2Environment> GetWebView2EnvironmentAsync(string? proxyServer);
@@ -80,6 +82,11 @@ internal interface IWebProtocolHost
     /// <paramref name="owner"/> exists (pages whose engine runs in-process and can open its own windows, like Legacy).
     /// </summary>
     void SetUiThreadWindowGuard(object owner, bool enabled);
+}
+
+internal sealed record HazeGateProtocolOption(string Id, string DisplayName)
+{
+    public override string ToString() => DisplayName;
 }
 
 /// <summary>

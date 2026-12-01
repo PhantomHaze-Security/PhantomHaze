@@ -393,10 +393,14 @@ internal sealed partial class RenderedWebProtocolPage : WebProtocolPage
             string title = HazeGateWaitPage.TitlePrefix + HazeGateUsage.Countdown(ex.Usage.BlockedUntil);
             ShowStaticDocument(HtmlRendererDocumentBuilder.BuildMessagePage(request.Url, title, "", isSuccess: false), historyUpdate);
             if (!IsCurrentLoad(sequence)) return;
-            _quotaPage = new HazeGateWaitPage(ex.Usage.BlockedUntil, () =>
-            {
-                if (IsCurrentLoad(sequence)) StartLoad(ex.Request, HistoryUpdate.ReplaceCurrent);
-            });
+            _quotaPage = new HazeGateWaitPage(
+                ex.Usage.BlockedUntil,
+                () =>
+                {
+                    if (IsCurrentLoad(sequence)) StartLoad(ex.Request, HistoryUpdate.ReplaceCurrent);
+                },
+                Host.GetHazeGateAlternatives(),
+                Host.SwitchHazeGateProtocolAsync);
             _panel.Controls.Add(_quotaPage);
             _quotaPage.BringToFront();
             return;

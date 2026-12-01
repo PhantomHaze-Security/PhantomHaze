@@ -84,6 +84,10 @@ public partial class MainForm : Form
         public ThemeGradientDirection GradientDirection { get; set; } = ThemeGradientDirection.Horizontal;
         public TextColorMode TextColorMode { get; set; } = TextColorMode.Automatic;
         public string CustomTextColor { get; set; } = DefaultCustomTextColor;
+        public string AccessibilityFontName { get; set; } = string.Empty;
+        public int AccessibilityFontSize { get; set; }
+        public bool AccessibilityHighContrast { get; set; }
+        public bool AccessibilityLargerControls { get; set; }
 
         /// <summary>The Google Fonts stylesheet the app font comes from ("" for the default font).</summary>
         public string CustomFontUrl { get; set; } = string.Empty;
@@ -116,6 +120,10 @@ public partial class MainForm : Form
                 GradientDirection = GradientDirection,
                 TextColorMode = TextColorMode,
                 CustomTextColor = CustomTextColor,
+                AccessibilityFontName = AccessibilityFontName,
+                AccessibilityFontSize = AccessibilityFontSize,
+                AccessibilityHighContrast = AccessibilityHighContrast,
+                AccessibilityLargerControls = AccessibilityLargerControls,
                 CustomFontUrl = CustomFontUrl,
             };
         }
@@ -597,6 +605,14 @@ public partial class MainForm : Form
         if (setup is not null)
         {
             if (_privacy.Allows(PrivacyFeature.Appearance) && Enum.TryParse(setup.Theme, out AppTheme theme)) _settings.Theme = theme;
+            if (_privacy.Allows(PrivacyFeature.Appearance))
+            {
+                _settings.AccessibilityFontName = setup.Accessibility.FontName;
+                _settings.AccessibilityFontSize = setup.Accessibility.FontSize;
+                _settings.AccessibilityHighContrast = setup.Accessibility.HighContrast;
+                _settings.AccessibilityLargerControls = setup.Accessibility.LargerControls;
+                _settings.Theme = setup.Accessibility.DarkTheme ? AppTheme.Dark : _settings.Theme;
+            }
             if (setup.Protocol is string protocol && _privacy.AllowsProtocol(protocol)) _settings.WebViewProtocol = protocol;
             if (setup.SaveHistory is bool history && _privacy.Allows(PrivacyFeature.History)) _settings.PersistHistoryAcrossSessions = history;
             if (setup.SaveCookies is bool cookies && _privacy.Allows(PrivacyFeature.Cookies | PrivacyFeature.BrowserFiles)) _settings.PersistCookiesAcrossSessions = cookies;
@@ -669,7 +685,8 @@ public partial class MainForm : Form
     private int ScaleByDpi(int logicalPixels)
     {
         int dpi = DeviceDpi > 0 ? DeviceDpi : 96;
-        return Math.Max(1, (int)Math.Round(logicalPixels * (dpi / 96.0)));
+        double accessibilityScale = _settings.AccessibilityLargerControls ? 1.15 : 1;
+        return Math.Max(1, (int)Math.Round(logicalPixels * (dpi / 96.0) * accessibilityScale));
     }
 
     private Padding ScalePadding(int left, int top, int right, int bottom)
@@ -1171,6 +1188,10 @@ public partial class MainForm : Form
                                  GoogleFontLoader.TryNormalizeFontUrl(settings.CustomFontUrl, out string fontUrl, out _)
             ? fontUrl
             : string.Empty;
+        settings.AccessibilityFontName = string.IsNullOrWhiteSpace(settings.AccessibilityFontName)
+            ? string.Empty
+            : settings.AccessibilityFontName.Trim();
+        if (settings.AccessibilityFontSize is < 8 or > 20) settings.AccessibilityFontSize = 0;
 
         settings.StartingPage = NormalizeStartPage(settings.StartingPage);
 
@@ -2441,6 +2462,7 @@ public partial class MainForm : Form
         // Applies the sizes too (ApplyDpiAwareMetrics).
         ApplyTopBarStyle();
         ApplyTheme();
+        OnAppFontChanged();
         UpdateWebViewToggleVisual();
         UpdateResponsiveLayout();
         PositionExtensionLauncherPanel();
@@ -7491,6 +7513,9 @@ public partial class MainForm : Form
         var updated = new HashSet<string>(newOrUpdatedExtensionIds, StringComparer.OrdinalIgnoreCase);
         string previousFontUrl = _settings.CustomFontUrl;
         TopBarStyle previousTopBarStyle = _settings.TopBarStyle;
+        string previousAccessibilityFont = _settings.AccessibilityFontName;
+        int previousAccessibilitySize = _settings.AccessibilityFontSize;
+        bool previousLargerControls = _settings.AccessibilityLargerControls;
         bool cookiesWereSaved = _settings.PersistCookiesAcrossSessions;
         int previousCookieRetention = _settings.CookieRetentionDays;
 
@@ -7537,6 +7562,13 @@ public partial class MainForm : Form
         }
 
         ApplyTheme();
+        if (!string.Equals(previousAccessibilityFont, _settings.AccessibilityFontName, StringComparison.Ordinal) ||
+            previousAccessibilitySize != _settings.AccessibilityFontSize ||
+            previousLargerControls != _settings.AccessibilityLargerControls)
+        {
+            ApplyDpiAwareMetrics();
+            OnAppFontChanged();
+        }
         UpdateRainbowTimer();
         if (!string.Equals(previousFontUrl, _settings.CustomFontUrl, StringComparison.Ordinal) ||
             (_appFont is null && _settings.CustomFontUrl.Length > 0))

@@ -7,7 +7,11 @@ internal sealed class HazeGateWaitPage : Panel
     internal const string TitlePrefix = "Slow down there bud, you can start browsing again in ";
     private readonly System.Windows.Forms.Timer _clock = new() { Interval = 250 };
     private readonly Font _titleFont;
-    public HazeGateWaitPage(DateTimeOffset reset, Action retry)
+    public HazeGateWaitPage(
+        DateTimeOffset reset,
+        Action retry,
+        IReadOnlyList<HazeGateProtocolOption> alternatives,
+        Func<string, Task> switchProtocol)
     {
         Dock = DockStyle.Fill;
         BackColor = Color.White;
@@ -20,7 +24,30 @@ internal sealed class HazeGateWaitPage : Panel
         title.Font = _titleFont;
         var game = new GravityGame();
         layout.Controls.Add(title);
-        layout.Controls.Add(SetupWindow.Paragraph("Hold Space or press and hold the game to rise. Release to fall and fly through the gaps."));
+        layout.Controls.Add(SetupWindow.Paragraph("You can play this game while you wait"));
+        if (alternatives.Count > 0)
+        {
+            var switcher = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = false };
+            var choices = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Width = 220,
+                AccessibleName = "Web View protocol",
+            };
+            choices.Items.AddRange(alternatives.ToArray());
+            choices.SelectedIndex = 0;
+            var continueButton = new Button { Text = "Switch and continue browsing", AutoSize = true };
+            continueButton.Click += async (_, _) =>
+            {
+                if (choices.SelectedItem is not HazeGateProtocolOption option) return;
+                continueButton.Enabled = false;
+                try { await switchProtocol(option.Id); }
+                finally { if (!IsDisposed) continueButton.Enabled = true; }
+            };
+            switcher.Controls.Add(choices);
+            switcher.Controls.Add(continueButton);
+            layout.Controls.Add(switcher);
+        }
         layout.Controls.Add(game);
         _clock.Tick += (_, _) =>
         {

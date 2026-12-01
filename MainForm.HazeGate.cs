@@ -17,6 +17,33 @@ public partial class MainForm
             CurrentTopBarStyle is TopBarStyle.Comfortable or TopBarStyle.Comfy;
     }
 
+    private IReadOnlyList<HazeGateProtocolOption> GetHazeGateAlternatives()
+    {
+        return GetAvailableWebProtocols()
+            .Where(protocol => !protocol.Id.Equals(WebProtocolCatalog.HazeGateId, StringComparison.OrdinalIgnoreCase) &&
+                protocol.GetUnavailableReason() is null)
+            .GroupBy(protocol => protocol.Id, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.First())
+            .Select(protocol => new HazeGateProtocolOption(protocol.Id, protocol.DisplayName))
+            .ToList();
+    }
+
+    private async Task SwitchHazeGateProtocolAsync(string id)
+    {
+        if (!GetHazeGateAlternatives().Any(option => option.Id.Equals(id, StringComparison.OrdinalIgnoreCase)))
+        {
+            Log("The selected HazeGate recovery protocol is no longer available under the current privacy settings.");
+            return;
+        }
+
+        if (_privacy.Allows(PrivacyFeature.Preferences))
+            SaveSettingChange(settings => settings.WebViewProtocol = id);
+        else
+            _settings.WebViewProtocol = id;
+        UpdateQuotaButton();
+        await ApplyWebViewProtocolToOpenTabsAsync();
+    }
+
     private void OnQuotaUsage(HazeGateUsage usage)
     {
         if (IsDisposed || Disposing || _privacySession.Changing) return;

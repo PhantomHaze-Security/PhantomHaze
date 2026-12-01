@@ -29,18 +29,7 @@ public partial class MainForm
         return sources.OrderByDescending(file => file.LastWriteTimeUtc).ThenBy(file => file.Name, StringComparer.Ordinal);
     }
 
-    private static PrivacyFeature FeatureForProperty(string name) => name switch
-    {
-        nameof(AppSettings.Theme) or nameof(AppSettings.CustomThemeColor) or nameof(AppSettings.GradientStartColor) or
-        nameof(AppSettings.GradientEndColor) or nameof(AppSettings.GradientDirection) or nameof(AppSettings.TextColorMode) or
-        nameof(AppSettings.CustomTextColor) or nameof(AppSettings.TopBarStyle) => PrivacyFeature.Appearance,
-        nameof(AppSettings.Extensions) or nameof(AppSettings.ExtensionsEnabled) => PrivacyFeature.Extensions,
-        nameof(AppSettings.PersistCookiesAcrossSessions) or nameof(AppSettings.CookieRetentionDays) => PrivacyFeature.Cookies,
-        nameof(AppSettings.PersistHistoryAcrossSessions) or nameof(AppSettings.HistoryRetentionDays) => PrivacyFeature.History,
-        nameof(AppSettings.ShowFavoritesBar) => PrivacyFeature.Favorites,
-        nameof(AppSettings.CustomFontUrl) => PrivacyFeature.Fonts,
-        _ => PrivacyFeature.Preferences,
-    };
+    private static PrivacyFeature FeatureForProperty(string name) => TyCoPrivacy.FeatureForProperty(name);
 
     private AppSettings? ReadPermittedSettings()
     {

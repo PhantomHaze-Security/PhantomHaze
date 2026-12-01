@@ -254,22 +254,49 @@ public partial class MainForm
 
     private static ThemePalette BuildThemePalette(AppSettings settings)
     {
-        switch (settings.Theme)
+        ThemePalette palette = settings.Theme switch
         {
-            case AppTheme.Dark:
-                return DarkPalette;
-            case AppTheme.Custom:
-                return CreateCustomPalette(ParseColorSetting(settings.CustomThemeColor, DefaultCustomThemeColor), gradient: null);
-            case AppTheme.Gradient:
-            {
-                Color start = ParseColorSetting(settings.GradientStartColor, DefaultGradientStartColor);
-                Color end = ParseColorSetting(settings.GradientEndColor, DefaultGradientEndColor);
-                // Solid surfaces (inputs, buttons, the log) are derived from the colour halfway along the gradient.
-                return CreateCustomPalette(Blend(start, end, 0.5), new ThemeGradient(start, end, settings.GradientDirection));
-            }
-            default:
-                return LightPalette;
-        }
+            AppTheme.Dark => DarkPalette,
+            AppTheme.Custom => CreateCustomPalette(ParseColorSetting(settings.CustomThemeColor, DefaultCustomThemeColor), gradient: null),
+            AppTheme.Gradient => CreateGradientPalette(settings),
+            _ => LightPalette,
+        };
+        return settings.AccessibilityHighContrast ? CreateHighContrastPalette(palette) : palette;
+    }
+
+    private static ThemePalette CreateGradientPalette(AppSettings settings)
+    {
+        Color start = ParseColorSetting(settings.GradientStartColor, DefaultGradientStartColor);
+        Color end = ParseColorSetting(settings.GradientEndColor, DefaultGradientEndColor);
+        // Solid surfaces (inputs, buttons, the log) are derived from the colour halfway along the gradient.
+        return CreateCustomPalette(Blend(start, end, 0.5), new ThemeGradient(start, end, settings.GradientDirection));
+    }
+
+    private static ThemePalette CreateHighContrastPalette(ThemePalette basePalette)
+    {
+        bool dark = basePalette.IsDark;
+        Color background = dark ? Color.Black : Color.White;
+        Color panel = dark ? Color.FromArgb(12, 12, 12) : Color.White;
+        Color foreground = dark ? Color.White : Color.Black;
+        Color selected = dark ? Color.Yellow : Color.Navy;
+        Color selectedText = dark ? Color.Black : Color.White;
+        return basePalette with
+        {
+            UseSystemDialogColors = false,
+            AppBack = background, PanelBack = panel, MenuBack = panel, Text = foreground,
+            PillBack = background, PillText = foreground, PillSelectedBack = selected,
+            InputBack = background, InputText = foreground, ButtonBack = background,
+            ButtonText = foreground, ButtonBorder = foreground, HistoryButtonActive = selected,
+            ViewSelectedBack = selected, ViewNormalBack = background, ViewSelectedText = selectedText,
+            ViewNormalText = foreground, TabActiveBack = selected, TabInactiveBack = background,
+            TabCloseActiveBack = selected, TabCloseInactiveBack = background,
+            TabActiveText = selectedText, TabInactiveText = foreground, LogBack = background,
+            LogText = foreground, OverlayBack = background, FavoriteIdleBack = background,
+            FavoriteIdleText = foreground, ExtensionWindowBack = panel, FallbackBack = panel,
+            FallbackText = foreground, DocumentBack = background, DocumentText = foreground,
+            DialogBack = panel, DialogText = foreground, DialogInputBack = background,
+            DialogInputText = foreground, DialogButtonBack = background, Gradient = null,
+        };
     }
 
     /// <summary>A full palette derived from one colour: lighter shades on a dark colour, darker shades on a light one.</summary>
@@ -702,7 +729,17 @@ public partial class MainForm
     /// <summary>The app-font version of <paramref name="baseline"/> (same size and style), or the baseline itself.</summary>
     private Font MapFont(Font baseline)
     {
-        return _appFont is null ? baseline : GetGoogleFont(_appFont, baseline.SizeInPoints, baseline.Style);
+        float requestedSize = baseline.SizeInPoints;
+        if (_settings.AccessibilityFontSize is >= 8 and <= 20)
+            requestedSize += _settings.AccessibilityFontSize - 9;
+        requestedSize = Math.Max(6, Math.Min(24, requestedSize));
+
+        if (!string.IsNullOrWhiteSpace(_settings.AccessibilityFontName) &&
+            IsInstalledFontFamily(_settings.AccessibilityFontName))
+            return GetOverrideFont(baseline, _settings.AccessibilityFontName, requestedSize, null);
+        return _appFont is null
+            ? GetOverrideFont(baseline, family: null, requestedSize, null)
+            : GetGoogleFont(_appFont, requestedSize, baseline.Style);
     }
 
     private Font GetGoogleFont(LoadedGoogleFont font, float size, FontStyle style)
@@ -861,10 +898,13 @@ public partial class MainForm
                 continue;
             }
 
-            if (_appFont is null)
+            bool usesMappedFont = _appFont is not null || !string.IsNullOrWhiteSpace(_settings.AccessibilityFontName) ||
+                                  _settings.AccessibilityFontSize != 0;
+            if (!usesMappedFont)
             {
-                // Back to the default font: only controls that were switched to a downloaded font are touched.
-                if (_googleFontObjects.Contains(current) && _originalFonts.TryGetValue(control, out Font? original))
+                bool currentIsMapped = _googleFontObjects.Contains(current) ||
+                    _systemFontCache.Values.Any(font => ReferenceEquals(font, current));
+                if (currentIsMapped && _originalFonts.TryGetValue(control, out Font? original))
                 {
                     control.Font = original;
                 }
@@ -889,7 +929,8 @@ public partial class MainForm
     /// <summary>Uses the app font in a dialog (Settings, the import prompt) that was built with the default font.</summary>
     private void ApplyAppFontToDialog(Control root)
     {
-        if (_appFont is null)
+        if (_appFont is null && string.IsNullOrWhiteSpace(_settings.AccessibilityFontName) &&
+            _settings.AccessibilityFontSize == 0)
         {
             return;
         }
