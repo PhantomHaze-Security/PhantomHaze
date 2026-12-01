@@ -12,15 +12,15 @@ internal enum ReleaseChannel
     Beta,
 }
 
-/// <summary>A release tag such as "v1.3.5-beta": a three-part version number plus the release channel.</summary>
-internal readonly record struct ReleaseTag(int Major, int Minor, int Patch, ReleaseChannel Channel)
+/// <summary>A release tag such as "v1.3.5-beta": a three- or four-part version number plus the release channel.</summary>
+internal readonly record struct ReleaseTag(Version Version, ReleaseChannel Channel)
 {
     private static readonly Regex TagPattern = new(
-        @"^v(?<major>[0-9]+)\.(?<minor>[0-9]+)\.(?<patch>[0-9]+)-(?<channel>stable|beta)\z",
+        @"^v(?<version>[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)-(?<channel>stable|beta)\z",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>The version number without prefix or channel, for example "1.3.5".</summary>
-    public string VersionNumber => string.Create(CultureInfo.InvariantCulture, $"{Major}.{Minor}.{Patch}");
+    public string VersionNumber => Version.ToString();
 
     /// <summary>The tag in the format of the GitHub releases and ver-banner.csv, for example "v1.3.5-beta".</summary>
     public override string ToString() => $"v{VersionNumber}-{GetChannelName(Channel)}";
@@ -35,10 +35,7 @@ internal readonly record struct ReleaseTag(int Major, int Minor, int Patch, Rele
     {
         tag = default;
         Match match = TagPattern.Match((text ?? string.Empty).Trim());
-        if (!match.Success ||
-            !int.TryParse(match.Groups["major"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int major) ||
-            !int.TryParse(match.Groups["minor"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int minor) ||
-            !int.TryParse(match.Groups["patch"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int patch))
+        if (!match.Success || !Version.TryParse(match.Groups["version"].Value, out Version? version))
         {
             return false;
         }
@@ -46,7 +43,7 @@ internal readonly record struct ReleaseTag(int Major, int Minor, int Patch, Rele
         ReleaseChannel channel = match.Groups["channel"].Value.Equals("beta", StringComparison.OrdinalIgnoreCase)
             ? ReleaseChannel.Beta
             : ReleaseChannel.Stable;
-        tag = new ReleaseTag(major, minor, patch, channel);
+        tag = new ReleaseTag(version, channel);
         return true;
     }
 }
@@ -65,9 +62,9 @@ internal static class AppVersionInfo
     public static ReleaseTag? Tag { get; } = ReleaseTag.TryParse(InformationalVersion, out ReleaseTag tag) ? tag : null;
 
     /// <summary>"PhantomHaze v1.3.5" for a stable build and "PhantomHaze v1.3.5 Beta" for a beta build.</summary>
-    public static string WindowTitle => Tag is ReleaseTag current
-        ? $"PhantomHaze v{current.VersionNumber}{(current.Channel == ReleaseChannel.Beta ? " Beta" : string.Empty)}"
-        : $"PhantomHaze {InformationalVersion}";
+    public static string WindowTitle(string appName) => Tag is ReleaseTag current
+        ? $"{appName} v{current.VersionNumber}{(current.Channel == ReleaseChannel.Beta ? " Beta" : string.Empty)}"
+        : $"{appName} {InformationalVersion}";
 
     private static string ReadInformationalVersion()
     {
@@ -179,8 +176,19 @@ internal static class UpdateReminder
         return true;
     }
 
-    /// <summary>The banner is shown whenever this build does not match the release listed for its channel.</summary>
-    public static bool ShouldShowBanner(ReleaseTag current, ReleaseTag latestOnChannel) => current != latestOnChannel;
+    /// <summary>
+    /// The banner is shown when the release listed for this build's channel is newer than this build. A build that is
+    /// newer than the listed release (a new version before ver-banner.csv is updated, or a test build) is never asked to
+    /// "update" to the older release.
+    /// </summary>
+    public static bool ShouldShowBanner(ReleaseTag current, ReleaseTag latestOnChannel) =>
+        latestOnChannel.Channel == current.Channel && CompareVersions(latestOnChannel, current) > 0;
+
+    /// <summary>Compares the version numbers of two tags (the channel is ignored).</summary>
+    public static int CompareVersions(ReleaseTag first, ReleaseTag second)
+    {
+        return first.Version.CompareTo(second.Version);
+    }
 
     private static string DescribeForLog(string value)
     {
