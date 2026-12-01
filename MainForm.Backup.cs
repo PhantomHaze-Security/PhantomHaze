@@ -22,11 +22,6 @@ public partial class MainForm
     private SettingsTab BuildBackupTab(Form owner, Font boldFont, Action onImported)
     {
         var page = new TabPage("Backup");
-        if (!_privacy.Allows(PrivacyFeature.Backups))
-        {
-            page.Controls.Add(PrivacyNotice());
-            return new SettingsTab(page);
-        }
         var layout = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -96,7 +91,7 @@ public partial class MainForm
             }
         };
 
-        AddScrollingSettingsLayout(page, layout);
+        page.Controls.Add(layout);
         return new SettingsTab(page);
     }
 
@@ -143,14 +138,13 @@ public partial class MainForm
 
             AppSettings exported = _settings.Clone();
             exported.Extensions.RemoveAll(entry => !sources.ContainsKey(entry.FileName));
-            string settingsJson = SerializePermittedSettings(exported);
+            string settingsJson = JsonSerializer.Serialize(exported, new JsonSerializerOptions { WriteIndented = true });
 
             // Logged first, so it is the last line of the Master Log inside the export.
             Log($"User exported settings to {fileName}");
-            var logs = _privacy.Allows(PrivacyFeature.Logs | PrivacyFeature.MasterLog) ? GetLogFiles() : null;
-            PhantomSettingsPackage.Write(path, AppVersionInfo.InformationalVersion, settingsJson, sources, logs);
+            PhantomSettingsPackage.Write(path, AppVersionInfo.InformationalVersion, settingsJson, sources, GetLogFiles());
 
-            string summary = $"Exported your settings, {sources.Count} extension{(sources.Count == 1 ? string.Empty : "s")}{(logs is null ? "" : " and the Master Log")} to {fileName}.";
+            string summary = $"Exported your settings, {sources.Count} extension{(sources.Count == 1 ? string.Empty : "s")} and the Master Log to {fileName}.";
             if (missing.Count > 0)
             {
                 summary += $" Not included because their files are missing: {string.Join(", ", missing)}.";
@@ -193,11 +187,8 @@ public partial class MainForm
         try
         {
             contents = PhantomSettingsPackage.Read(path);
-            var data = System.Text.Json.Nodes.JsonNode.Parse(contents.SettingsJson) as System.Text.Json.Nodes.JsonObject
+            imported = JsonSerializer.Deserialize<AppSettings>(contents.SettingsJson)
                 ?? throw new InvalidDataException("The settings in this file are empty.");
-            foreach (string key in data.Select(pair => pair.Key).ToArray())
-                if (!_privacy.Allows(FeatureForProperty(key))) data.Remove(key);
-            imported = data.Deserialize<AppSettings>()!;
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
         {
@@ -233,11 +224,6 @@ public partial class MainForm
                 continue;
             }
 
-            if (!_privacy.AllowsExtension(definition))
-            {
-                problems.Add($"{label}: {TyCoPrivacy.BlockedMessage}");
-                continue;
-            }
             if (!incomingIds.Add(definition.Id))
             {
                 problems.Add($"{label}: another extension in the file has the same id");

@@ -129,8 +129,6 @@ public partial class MainForm
         var downloadButton = new Button { Text = "Download all logs (.zip)…", AutoSize = true, Height = ScaleByDpi(30), Margin = ScalePadding(0, 0, 8, 4) };
         var deleteButton = new Button { Text = "Delete all logs", AutoSize = true, Height = ScaleByDpi(30), Margin = ScalePadding(0, 0, 8, 4) };
         var copyButton = new Button { Text = "Copy technical details", AutoSize = true, Height = ScaleByDpi(30), Margin = ScalePadding(0, 0, 0, 4) };
-        downloadButton.Enabled = deleteButton.Enabled = _privacy.Allows(PrivacyFeature.Logs | PrivacyFeature.MasterLog);
-        if (!downloadButton.Enabled) AddSpanning(PrivacyNotice());
         buttons.Controls.Add(downloadButton);
         buttons.Controls.Add(deleteButton);
         buttons.Controls.Add(copyButton);
@@ -333,7 +331,7 @@ public partial class MainForm
             ("Extensions", $"{_settings.Extensions.Count} installed, {activeExtensions} active"),
             ("Session started", sessionStarted),
             ("Executable", Environment.ProcessPath ?? "Unknown"),
-            ("Data folder", _userStore.DirectoryFor(_userId)),
+            ("Data folder", GetAppDataDirectory()),
             ("Logs folder", _logDirectory),
         ];
     }
@@ -362,10 +360,9 @@ public partial class MainForm
         long favorites = GetFileSize(_favoritesFilePath);
         long fonts = GetDirectorySize(_fontCacheDirectory);
         long logs = GetDirectorySize(_logDirectory);
-        long appData = GetDirectorySize(_userStore.DirectoryFor(_userId));
+        long appData = GetDirectorySize(GetAppDataDirectory());
         // Everything else in the data folder: settings.json, the update reminder, preserved unreadable files.
-        long globalData = _userId == Guid.Empty ? logs + GetDirectorySize(Path.Combine(_userStore.Root, "profiles")) : 0;
-        long settings = Math.Max(0, appData - extensions - history - favorites - fonts - globalData);
+        long settings = Math.Max(0, appData - extensions - history - favorites - fonts - logs);
         long temporary = GetDirectorySize(Path.Combine(Path.GetTempPath(), "PhantomHaze"));
         return new AboutSizes(appSize, appDescription, extensions, history, favorites, settings, fonts, logs, temporary);
     }
