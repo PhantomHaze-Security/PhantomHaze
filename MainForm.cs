@@ -3367,7 +3367,14 @@ public partial class MainForm : Form
         {
             _historyEntries.Clear();
             RefreshHistoryPanelItems();
-            SaveHistory();
+            if (_privacy.Allows(PrivacyFeature.History))
+            {
+                SaveHistory();
+            }
+            else
+            {
+                TryDeleteFile(_historyFilePath);
+            }
             Log("Web history cleared manually.");
         };
 

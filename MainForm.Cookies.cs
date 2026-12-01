@@ -269,17 +269,17 @@ public partial class MainForm
         return IsSharedWebView2(tab) && !_tabs.Any(other => !ReferenceEquals(other, tab) && IsSharedWebView2(other));
     }
 
-    private void DeleteSavedCookiesFile()
+    private void DeleteSavedCookiesFile(bool userRequested = false)
     {
         _cookieGeneration++;
         _savedCookieTimes = null;
-        if (_privacy.Allows(PrivacyFeature.Cookies)) TryDeleteFile(_cookiesFilePath);
+        if (userRequested || _privacy.Allows(PrivacyFeature.Cookies)) TryDeleteFile(_cookiesFilePath);
     }
 
     /// <summary>Settings -> Clear cookies: deletes the saved cookies and the cookies of this session.</summary>
     private void ClearCookies()
     {
-        DeleteSavedCookiesFile();
+        DeleteSavedCookiesFile(userRequested: true);
         if (FindSharedWebView2Core() is CoreWebView2 core)
         {
             try
