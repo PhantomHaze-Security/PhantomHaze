@@ -280,6 +280,7 @@ public partial class MainForm
 
     private void DisableResourceSaver()
     {
+        if (PrivacyBlocked(PrivacyFeature.Preferences)) return;
         SaveSettingChange(settings => settings.ResourceSaverEnabled = false);
         Log("Resource saver disabled from its banner. It can be turned back on in Settings -> General.");
         ApplyBackgroundTabRendering();
@@ -287,6 +288,7 @@ public partial class MainForm
 
     private void DismissResourceSaverBanner()
     {
+        if (PrivacyBlocked(PrivacyFeature.Preferences)) return;
         SaveSettingChange(settings => settings.ResourceSaverBannerDismissed = true);
         Log("The resource saver message was hidden for good; the resource saver itself stays on.");
         UpdateResourceSaverState();
@@ -299,7 +301,6 @@ public partial class MainForm
     /// </summary>
     private void SaveSettingChange(Action<AppSettings> change)
     {
-        if (PrivacyBlocked(PrivacyFeature.Preferences)) return;
         change(_settings);
         try
         {

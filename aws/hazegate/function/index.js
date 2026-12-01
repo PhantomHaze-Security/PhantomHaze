@@ -38,6 +38,7 @@ async function handler(event) {
   const body = Buffer.from(event.body || '', event.isBase64Encoded ? 'base64' : 'utf8');
   try {
     const answer = await handleRequest({ method, body }, {
+      includeUsage: headers['x-hazegate-usage'] === '1',
       getQuota: () => pageQuota(dynamoStore(), event.requestContext.http.sourceIp, token),
     });
     return boundedResponse(answer, headers['accept-encoding']);

@@ -21,6 +21,20 @@
 #### Ever needed to check sensitive documents, account details, or private notes while sharing your screen or recording a stream? **PhantomHaze** uses native Windows hardware affinity APIs to render your browser window invisible to screen capture software while remaining fully visible to you.
 ---
 
+## First startup and TyCo Privacy Settings
+
+Complete setup before opening the browser. Choose a privacy mode, pick a theme and Web View protocol, then use **Customise more settings** for saved history and sign-in cookies. The last two pages introduce browsing, extensions and the Settings gear. Existing installations also go through setup once when upgrading to v1.3.7.2 Beta.
+
+| Mode | What PhantomHaze can store or use |
+| --- | --- |
+| **Cloud** | All storage features, HazeGate and cloud-capable extensions. Optional settings such as saved history still have individual switches. |
+| **Compatibility** | Local storage features and local extensions. HazeGate and extensions with gateways, remote actions or network-capable web content are blocked. |
+| **Lite** | Theme and top bar preferences, PhantomHaze Users, activity logs and Master Log downloads. Web View uses HTMLRenderer in memory. |
+| **Core** | The TyCo privacy choice is the only app data saved. Web View uses HTMLRenderer in memory. |
+| **Custom** | Choose each permitted feature, including logs, archives, profiles, fonts, extensions, temporary browser files and cloud access. |
+
+**Settings → Change privacy settings** applies to every profile on the Windows account. Changing modes reopens the browser and closes its tabs. Previously saved files stay on the device. Imports and extension settings must follow the active privacy choice. Custom configurations with profile storage disabled keep permitted data in a separate unprofiled folder.
+
 ## Standout Features
 
 ###  Stealth Capture Protection
@@ -95,6 +109,10 @@ Developers: see [Adding a Web View protocol](#-adding-a-web-view-protocol-develo
 PhantomHaze sends page and resource requests to an HTTPS API Gateway endpoint. AWS Lambda downloads the page and
 bundles its stylesheets and scripts. PhantomHaze renders the result locally and keeps the session cookies on your PC.
 The AWS implementation is based on the [original HazeGate v1 fetcher](https://github.com/PhantomHaze-Security/azure-cloud-webview-protocol/tree/6d5cb1a65bd4bdba6e9871df745a5426f8c85a79).
+
+Each page navigation or refresh uses one load. The rolling limits are **10 loads in 3 minutes** and **80 loads in 3 hours**. Tabs and profiles on the same Windows account share the allowance across restarts. Bundled assets, resource requests and redirects in the same navigation are free. The gateway also applies these limits to its client connection address, so people behind one public IP share the gateway allowance.
+
+In **Comfortable** or **Comfy**, select **Limits** to see both counters. A popup appears with one load remaining and again when capacity returns. If a load has to wait, play the gravity game with Space or the mouse. The tab retries automatically as soon as both limits permit it.
 
 The Sydney gateway address and its HazeGate token are built into PhantomHaze. To use them, select **Settings → General → Web View protocol → HazeGate**.
 

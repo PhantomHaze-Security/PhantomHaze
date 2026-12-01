@@ -45,6 +45,11 @@ function pageQuota(store, address, secret, clock = Date.now) {
   }
 
   return {
+    async status() {
+      const record = await store.read(key);
+      return measure(record?.loads ?? [], clock());
+    },
+
     async reserve(target, method, continuation) {
       const id = typeof continuation === 'string' && continuation.length === 36 ? proof(continuation, method, target) : null;
       return update((loads, redirects, now) => {

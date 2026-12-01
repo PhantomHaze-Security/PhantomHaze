@@ -598,7 +598,10 @@ public partial class MainForm : Form
         {
             if (_privacy.Allows(PrivacyFeature.Appearance) && Enum.TryParse(setup.Theme, out AppTheme theme)) _settings.Theme = theme;
             if (setup.Protocol is string protocol && _privacy.AllowsProtocol(protocol)) _settings.WebViewProtocol = protocol;
-            if (setup.Theme is not null || setup.Protocol is not null) WriteSettingsFile(_settings);
+            if (setup.SaveHistory is bool history && _privacy.Allows(PrivacyFeature.History)) _settings.PersistHistoryAcrossSessions = history;
+            if (setup.SaveCookies is bool cookies && _privacy.Allows(PrivacyFeature.Cookies | PrivacyFeature.BrowserFiles)) _settings.PersistCookiesAcrossSessions = cookies;
+            if (setup.Theme is not null || setup.Protocol is not null || setup.SaveHistory.HasValue || setup.SaveCookies.HasValue)
+                WriteSettingsFile(_settings);
             if (setup.OpenSettings) Shown += (_, _) => BeginInvoke(new Action(() => OpenSettingsWindow()));
         }
 
@@ -2116,6 +2119,12 @@ public partial class MainForm : Form
 
     private void OnExtensionWindowWebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
     {
+        if (sender is CoreWebView2 surface && !_privacy.Allows(PrivacyFeature.CloudExtensions) &&
+            !string.Equals(e.Request.Uri, "about:blank", StringComparison.OrdinalIgnoreCase))
+        {
+            e.Response = CreateBlockedResourceResponse(surface);
+            return;
+        }
         if (sender is not CoreWebView2 core ||
             !TryGetBlockingExtensionRule(e.Request.Uri, out LoadedExtension? blockingExtension, out PhantomExtensionWebBlockDefinition? blockingRule))
         {
@@ -2130,6 +2139,7 @@ public partial class MainForm : Form
     /// <summary>Opens an http(s) link from an extension window in a new protected tab if the user clicked it.</summary>
     private void OpenExtensionWindowLinkInTab(string? requestedUri, bool isUserInitiated, string kind)
     {
+        if (!_privacy.Allows(PrivacyFeature.CloudExtensions)) return;
         requestedUri ??= string.Empty;
         if (!isUserInitiated ||
             !Uri.TryCreate(requestedUri, UriKind.Absolute, out Uri? uri) ||
@@ -2209,7 +2219,7 @@ public partial class MainForm : Form
             : PhantomColorParser.ToHex(palette.DocumentBack);
         string fontFamily = "\"Segoe UI\", sans-serif";
         string fontLink = string.Empty;
-        if (_appFont is not null)
+        if (_appFont is not null && _privacy.Allows(PrivacyFeature.CloudExtensions))
         {
             // The window's browser process cannot see fonts loaded into PhantomHaze itself, so it loads the same
             // Google Fonts stylesheet (only fonts.googleapis.com links are ever stored in this setting).

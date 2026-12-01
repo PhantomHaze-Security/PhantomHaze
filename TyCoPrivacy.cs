@@ -82,12 +82,7 @@ internal sealed record TyCoPrivacy(PrivacyMode Mode, PrivacyFeature Custom)
             extension.Protocols.Any(p => p.Engine != PhantomExtensionProtocolEngine.HtmlRenderer))) return false;
         if (Allows(PrivacyFeature.CloudExtensions)) return true;
 
-        // Arbitrary HTML, JS and CSS can make requests even without a literal URL in the source.
-        return !extension.Ui.HasUi && extension.Pages.Count == 0 && extension.WebScripts.Count == 0 &&
-            extension.StartPageOverride.Length == 0 && extension.SearchEngineOverride is null &&
-            extension.MenuItems.All(item => item.Action?.Kind != PhantomExtensionActionKind.Url &&
-                item.Options.All(option => option.Action.Kind != PhantomExtensionActionKind.Url)) &&
-            extension.Protocols.All(p => p.ProxyServer is null && WebProtocolAddressTemplate.TryCreate(p.AddressTemplate, out var template, out _) && template.IsDirect);
+        return !extension.RequiresCloudAccess;
     }
 }
 
@@ -136,18 +131,29 @@ internal sealed class PrivacySession : IDisposable
         try
         {
             SetupChoices? choices = null;
-            if (File.Exists(_path))
+            string? recovery = null;
+            bool needsSetup = !File.Exists(_path);
+            if (!needsSetup)
             {
-                using var stream = File.OpenRead(_path);
-                using var document = JsonDocument.Parse(stream);
-                if (!document.RootElement.TryGetProperty(nameof(TyCoPrivacy.Mode), out _) ||
-                    !document.RootElement.TryGetProperty(nameof(TyCoPrivacy.Custom), out _))
-                    throw new InvalidDataException("The TyCo privacy settings file is incomplete.");
-                Policy = document.Deserialize<TyCoPrivacy>(Json) ?? throw new InvalidDataException("Missing TyCo privacy settings.");
+                try
+                {
+                    using var stream = File.OpenRead(_path);
+                    using var document = JsonDocument.Parse(stream);
+                    if (document.RootElement.ValueKind != JsonValueKind.Object ||
+                        !document.RootElement.TryGetProperty(nameof(TyCoPrivacy.Mode), out _) ||
+                        !document.RootElement.TryGetProperty(nameof(TyCoPrivacy.Custom), out _))
+                        throw new InvalidDataException("The TyCo privacy settings file is incomplete.");
+                    Policy = document.Deserialize<TyCoPrivacy>(Json) ?? throw new InvalidDataException("Missing TyCo privacy settings.");
+                }
+                catch (Exception ex) when (ex is JsonException or InvalidDataException)
+                {
+                    needsSetup = true;
+                    recovery = "Your saved privacy choice could not be read. Choose your settings again to open PhantomHaze.";
+                }
             }
-            else
+            if (needsSetup)
             {
-                using var setup = new SetupWindow();
+                using var setup = new SetupWindow(recoveryMessage: recovery);
                 if (setup.ShowDialog() != DialogResult.OK || setup.SelectedPolicy is not { } selected)
                     throw new OperationCanceledException();
                 Save(selected);

@@ -232,6 +232,8 @@ test('page quotas include refreshes, admit a paid redirect once and leave resour
   const options = { ...local, getQuota: () => limiter };
   const load = (path, continuation) => post({ mode: 'page', url: base + path, continuation }, options);
   for (let i = 0; i < 9; i++) assert.equal((await load('/page')).json.quota.short.used, i + 1);
+  const status = await handleRequest({ method: 'GET', body: Buffer.alloc(0) }, { ...options, includeUsage: true });
+  assert.equal(status.json.quota.short.used, 9);
   const redirect = await load('/redirect');
   assert.equal(redirect.json.quota.short.used, 10);
   assert.ok(redirect.json.continuation);

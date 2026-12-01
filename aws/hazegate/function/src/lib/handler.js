@@ -266,7 +266,9 @@ function readJson(body) {
 /** Handles one request after the Lambda adapter checks its bearer token. */
 async function handleRequest({ method, body }, options = {}) {
   if (method === 'GET') {
-    return new Answer(200, { service: 'HazeGate', version, protocol: PROTOCOL_VERSION });
+    const status = { service: 'HazeGate', version, protocol: PROTOCOL_VERSION };
+    if (options.includeUsage && options.getQuota) status.quota = await options.getQuota().status();
+    return new Answer(200, status);
   }
 
   if (method !== 'POST') {

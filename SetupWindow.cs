@@ -1,6 +1,6 @@
 namespace PhantomHaze;
 
-internal sealed record SetupChoices(string? Theme, string? Protocol, bool OpenSettings);
+internal sealed record SetupChoices(string? Theme, string? Protocol, bool? SaveHistory, bool? SaveCookies, bool OpenSettings);
 
 internal sealed class PrivacyPicker : UserControl
 {
@@ -68,7 +68,10 @@ internal sealed class SetupWindow : Form
     private readonly PrivacyPicker _privacy;
     private readonly ComboBox _theme = Choice("Theme");
     private readonly ComboBox _protocol = Choice("Web View protocol");
-    private readonly CheckBox _more = new() { Text = "Customise more settings when setup finishes", AutoSize = true };
+    private readonly CheckBox _advanced = new() { Text = "Customise more settings", AutoSize = true };
+    private readonly ComboBox _history = StorageChoice("Browsing history");
+    private readonly ComboBox _cookies = StorageChoice("WebView2 sign-in cookies");
+    private readonly CheckBox _more = new() { Text = "Open the full Settings window after setup", AutoSize = true };
     private readonly Label _protocolHelp = Paragraph("");
     private readonly Label _blocked = Paragraph(TyCoPrivacy.BlockedMessage);
     private readonly List<(string Title, Control Page)> _pages = new();
@@ -80,9 +83,12 @@ internal sealed class SetupWindow : Form
     public TyCoPrivacy? SelectedPolicy => _privacy.SelectedPolicy;
     public SetupChoices Choices => new(
         _theme.Enabled && _theme.SelectedIndex > 0 ? _theme.SelectedItem as string : null,
-        _protocol.Enabled && _protocol.SelectedItem is WebProtocol p ? p.Id : null, _more.Checked);
+        _protocol.Enabled && _protocol.SelectedItem is WebProtocol p ? p.Id : null, StorageValue(_history), StorageValue(_cookies), _more.Checked);
 
-    public SetupWindow(TyCoPrivacy? current = null)
+    private bool? StorageValue(ComboBox choice) => _advanced.Checked && choice.Enabled && choice.SelectedIndex > 0
+        ? choice.SelectedIndex == 1 : null;
+
+    public SetupWindow(TyCoPrivacy? current = null, string? recoveryMessage = null)
     {
         _firstRun = current is null;
         Text = _firstRun ? "PhantomHaze setup" : "TyCo Privacy Settings";
@@ -112,12 +118,12 @@ internal sealed class SetupWindow : Form
         if (_firstRun)
         {
             AddPage("Welcome to PhantomHaze",
-                Paragraph("Set up your browser in a few short steps. First you’ll choose what PhantomHaze may store on this Windows account. Then pick how your browser looks and how it opens pages."),
+                Paragraph(recoveryMessage ?? "Set up your browser in a few short steps. First you’ll choose what PhantomHaze may store on this Windows account. Then pick how your browser looks and how it opens pages."),
                 Paragraph("Use Back to revisit any step. Your choices take effect when you finish setup."));
         }
         AddPage("TyCo Privacy Settings", _privacy,
             Paragraph("This choice applies to every PhantomHaze User on this Windows account. It takes priority over app settings, backups and extensions. Previously saved data stays on the device."),
-            Paragraph(_firstRun ? "You can change this later in Settings." : "Saving reopens PhantomHaze and closes the current tabs. Close any other PhantomHaze windows first."));
+            Paragraph(_firstRun ? "You can change this later in Settings." : "Saving closes the current tabs and discards unsaved edits in Settings. PhantomHaze then reopens under your new privacy choice. Close any other PhantomHaze windows first."));
         if (_firstRun)
         {
             _theme.Items.AddRange(["Current theme (Light on a new installation)", "Light", "Dark"]);
@@ -125,8 +131,16 @@ internal sealed class SetupWindow : Form
             _protocol.DisplayMember = nameof(WebProtocol.DisplayName);
             _protocol.SelectedIndexChanged += (_, _) => DescribeProtocol();
             _blocked.ForeColor = Color.Firebrick;
+            var advancedOptions = Stack();
+            advancedOptions.Controls.AddRange([Paragraph("Browsing history"), _history, Paragraph("WebView2 sign-in cookies"), _cookies]);
+            advancedOptions.Visible = false;
+            _advanced.CheckedChanged += (_, _) =>
+            {
+                advancedOptions.Visible = _advanced.Checked;
+                UpdateBlockedHint();
+            };
             AddPage("Make it yours", Paragraph("Theme"), _theme,
-                Paragraph("Web View protocol"), _protocol, _protocolHelp, _blocked, _more);
+                Paragraph("Web View protocol"), _protocol, _protocolHelp, _advanced, advancedOptions, _blocked);
             AddPage("Browse and manage tabs",
                 Paragraph("Select Web on the top bar. Press Ctrl+L to enter an address or search, then press Enter."),
                 Paragraph("Open a tab with Ctrl+T. F5 refreshes the page, Alt+Left goes back and Ctrl+W closes the tab. Ctrl+H opens history and favourites."),
@@ -134,7 +148,7 @@ internal sealed class SetupWindow : Form
             AddPage("Extensions and settings",
                 Paragraph("Open the Settings gear to change the theme under Appearance or choose a Web View protocol under General. Click Save to apply your changes."),
                 Paragraph("To install a .phext file, choose Settings → Extensions → Import extension, select the file and click Save. The same tab lets you disable or uninstall it."),
-                Paragraph("To review what the app can store, choose Change privacy settings. A red message beside a locked feature explains how to unlock it."));
+                Paragraph("To review what the app can store, choose Change privacy settings. A red message beside a locked feature explains how to unlock it."), _more);
         }
 
         _back.Click += (_, _) => { _index--; ShowPage(); };
@@ -166,6 +180,17 @@ internal sealed class SetupWindow : Form
 
     private static ComboBox Choice(string name) => new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 335, AccessibleName = name };
 
+    private static ComboBox StorageChoice(string name)
+    {
+        var box = Choice(name);
+        box.Items.AddRange(["Keep my current choice", "Save between sessions", "Keep in memory for this session"]);
+        box.SelectedIndex = 0;
+        return box;
+    }
+
+    private void UpdateBlockedHint() => _blocked.Visible = !_theme.Enabled || !_protocol.Enabled ||
+        (_advanced.Checked && (!_history.Enabled || !_cookies.Enabled));
+
     private void AddPage(string title, params Control[] controls)
     {
         var page = Stack();
@@ -195,7 +220,9 @@ internal sealed class SetupWindow : Form
             _protocol.SelectedItem = _protocol.Items.OfType<WebProtocol>().FirstOrDefault(p => p.Id == old);
             if (_protocol.SelectedIndex < 0) _protocol.SelectedIndex = 0;
             _protocol.Enabled = privacy.Allows(PrivacyFeature.Preferences) || _protocol.Items.Count > 2;
-            _blocked.Visible = !_theme.Enabled || !_protocol.Enabled;
+            _history.Enabled = privacy.Allows(PrivacyFeature.History);
+            _cookies.Enabled = privacy.Allows(PrivacyFeature.Cookies | PrivacyFeature.BrowserFiles);
+            UpdateBlockedHint();
             DescribeProtocol();
         }
         UpdateNext();

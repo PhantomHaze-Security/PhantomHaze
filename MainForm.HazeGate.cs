@@ -7,6 +7,8 @@ public partial class MainForm
     private Form? _quotaWindow, _quotaNotice;
     private Label? _quotaSummary;
     private HazeGateUsage? _lastUsage;
+    private DateTimeOffset _nextGatewayCheck;
+    private bool _checkingGateway;
     private DateTimeOffset? _shortReset, _longReset;
 
     private void UpdateQuotaButton()
@@ -61,6 +63,24 @@ public partial class MainForm
     {
         var now = DateTimeOffset.UtcNow;
         if (_quotaWindow is { IsDisposed: false } || _shortReset <= now || _longReset <= now) RefreshQuota();
+        if (_quotaWindow is { IsDisposed: false } && now >= _nextGatewayCheck) _ = RefreshGatewayQuotaAsync();
+    }
+
+    private async Task RefreshGatewayQuotaAsync()
+    {
+        if (_quota is null || _checkingGateway) return;
+        _checkingGateway = true;
+        _nextGatewayCheck = DateTimeOffset.UtcNow.AddSeconds(30);
+        try
+        {
+            var usage = await HazeGateClient.ReadUsageAsync(_updateCheckCancellation.Token);
+            if (usage is not null && !IsDisposed && !_updateCheckCancellation.IsCancellationRequested) _quota.ObserveGateway(usage);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException or System.Text.Json.JsonException)
+        {
+            // The device quota remains available offline and on gateways without the usage response.
+        }
+        finally { _checkingGateway = false; }
     }
 
     private Form NewQuotaWindow(string title)
@@ -89,6 +109,7 @@ public partial class MainForm
         _quotaWindow.FormClosed += (_, _) => { _quotaWindow = null; _quotaSummary = null; };
         RefreshQuota();
         _quotaWindow.Show(this);
+        _ = RefreshGatewayQuotaAsync();
     }
 
     private void ShowQuotaNotice(string message, HazeGateUsage usage)

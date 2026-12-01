@@ -365,6 +365,19 @@ internal static class HazeGateClient
         }
     }
 
+    public static async Task<HazeGateUsage?> ReadUsageAsync(CancellationToken cancellationToken)
+    {
+        if (!Uri.TryCreate(HazeGateConnection.Address, UriKind.Absolute, out var endpoint) ||
+            endpoint.Scheme != Uri.UriSchemeHttps || endpoint.UserInfo.Length != 0 || HazeGateConnection.Token.Length == 0) return null;
+        using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
+        AddHeaders(request, HazeGateConnection.Token);
+        request.Headers.Add("X-HazeGate-Usage", "1");
+        using var response = await Client.SendAsync(request, cancellationToken);
+        if (!response.IsSuccessStatusCode) return null;
+        using var json = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(cancellationToken));
+        return json.RootElement.ValueKind == JsonValueKind.Object ? HazeGateResponse.ReadQuota(json.RootElement) : null;
+    }
+
     private static void AddHeaders(HttpRequestMessage message, string token)
     {
         message.Headers.TryAddWithoutValidation("User-Agent", "PhantomHaze/" + (AppVersionInfo.Tag?.VersionNumber ?? "1"));

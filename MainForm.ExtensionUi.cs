@@ -651,6 +651,7 @@ public partial class MainForm
     private void ConfigureExtensionSurfaceCore(CoreWebView2 core)
     {
         core.Settings.AreDevToolsEnabled = false;
+        core.Settings.IsScriptEnabled = _privacy.Allows(PrivacyFeature.CloudExtensions);
         core.Settings.AreDefaultContextMenusEnabled = true;
         core.Settings.IsGeneralAutofillEnabled = false;
         core.Settings.IsPasswordAutosaveEnabled = false;

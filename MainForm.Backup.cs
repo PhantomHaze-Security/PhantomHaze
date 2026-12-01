@@ -150,7 +150,7 @@ public partial class MainForm
             var logs = _privacy.Allows(PrivacyFeature.Logs | PrivacyFeature.MasterLog) ? GetLogFiles() : null;
             PhantomSettingsPackage.Write(path, AppVersionInfo.InformationalVersion, settingsJson, sources, logs);
 
-            string summary = $"Exported your settings, {sources.Count} extension{(sources.Count == 1 ? string.Empty : "s")} {(logs is null ? "" : " and the Master Log")} to {fileName}.";
+            string summary = $"Exported your settings, {sources.Count} extension{(sources.Count == 1 ? string.Empty : "s")}{(logs is null ? "" : " and the Master Log")} to {fileName}.";
             if (missing.Count > 0)
             {
                 summary += $" Not included because their files are missing: {string.Join(", ", missing)}.";
