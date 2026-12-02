@@ -55,3 +55,22 @@ test('raw text ends only at its matching tag or end of input', () => {
     { url: 'https://example.org/b.js', kind: 'script' },
   ]);
 });
+
+test('quoted angle brackets and unquoted query strings preserve resource URLs', () => {
+  const html = '<link title="A > B" rel=stylesheet href=/site.css?v=2&lang=en>' +
+    "<script data-label='x > y' src=/app.js?v=3></script>";
+  assert.deepEqual(findPageResources(html, 'https://example.org/'), [
+    { url: 'https://example.org/site.css?v=2&lang=en', kind: 'style' },
+    { url: 'https://example.org/app.js?v=3', kind: 'script' },
+  ]);
+});
+
+test('the first base with an href applies across the page, including earlier links', () => {
+  const html = '<base target=_blank><script>const sample = "<base href=/sample/>";</script>' +
+    '<link rel=stylesheet href=site.css><base href=/assets/><base href=/later/>' +
+    '<script-widget></script-widget><script src=app.js></script>';
+  assert.deepEqual(findPageResources(html, 'https://example.org/page'), [
+    { url: 'https://example.org/assets/site.css', kind: 'style' },
+    { url: 'https://example.org/assets/app.js', kind: 'script' },
+  ]);
+});

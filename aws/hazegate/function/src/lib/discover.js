@@ -25,7 +25,7 @@ const SCRIPT_TYPES = new Set([
   'text/javascript1.5',
 ]);
 
-const ATTRIBUTE = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+const ATTRIBUTE = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+)))?/g;
 
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 
@@ -117,33 +117,22 @@ function findModuleImports(js) {
  */
 function findPageResources(html, pageUrl) {
   const source = String(html).replace(/<!--[\s\S]*?-->/g, '');
-  let base = pageUrl;
-  const baseTag = /<base\b([^>]*)>/i.exec(source);
-  if (baseTag) {
-    const href = resolve(parseAttributes(baseTag[1]).get('href'), pageUrl);
-    if (href) {
-      base = href;
-    }
-  }
-
-  const found = [];
-  const seen = new Set();
-  const add = (reference, kind, relativeTo = base) => {
-    const url = resolve(reference, relativeTo);
-    if (url && !seen.has(url)) {
-      seen.add(url);
-      found.push({ url, kind });
-    }
-  };
+  let base;
+  const references = [];
+  const add = (reference, kind) => references.push({ reference, kind });
 
   const scriptClose = /<\/script(?=[\t\n\f\r />])/gi;
   const styleClose = /<\/style(?=[\t\n\f\r />])/gi;
-  const tag = /<(link|script|style)\b([^>]*)>/gi;
+  const tag = /<(base|link|script|style)(?=[\t\n\f\r />])((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
   let match;
   while ((match = tag.exec(source)) !== null) {
     const name = match[1].toLowerCase();
     const attributes = parseAttributes(match[2]);
-    if (name === 'script') {
+    if (name === 'base') {
+      if (base === undefined && attributes.has('href')) {
+        base = resolve(attributes.get('href'), pageUrl) ?? pageUrl;
+      }
+    } else if (name === 'script') {
       scriptClose.lastIndex = tag.lastIndex;
       tag.lastIndex = scriptClose.exec(source)?.index ?? source.length;
 
@@ -184,6 +173,15 @@ function findPageResources(html, pageUrl) {
     }
   }
 
+  const found = [];
+  const seen = new Set();
+  for (const { reference, kind } of references) {
+    const url = resolve(reference, base ?? pageUrl);
+    if (url && !seen.has(url)) {
+      seen.add(url);
+      found.push({ url, kind });
+    }
+  }
   return found;
 }
 
