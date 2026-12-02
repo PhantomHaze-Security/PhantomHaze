@@ -23,7 +23,7 @@
 
 ## First startup and TyCo Privacy Settings
 
-Complete setup before opening the browser. Choose a privacy mode, pick a theme and Web View protocol, then use **Customise more settings** for saved history and sign-in cookies. The last two pages introduce browsing, extensions and the Settings gear. Existing installations also go through setup once when upgrading to v1.3.7.2 Beta.
+Complete setup before opening the browser. Choose a privacy mode, pick a theme and Web View protocol, then use **Customise more settings** for saved history and sign-in cookies. The last two pages introduce browsing, extensions and the Settings gear. Existing installations also go through setup once when upgrading to v1.3.7.3 Beta.
 
 **Quick Start** can use safe local defaults (shown as not recommended for new users) or import a `.phstg` settings backup and open the app. The **Accessibility** button changes the setup font, text size, light/dark theme, contrast and control size; these choices also become the app's initial accessibility settings.
 
