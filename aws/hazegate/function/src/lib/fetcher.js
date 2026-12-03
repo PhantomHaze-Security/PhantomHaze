@@ -125,7 +125,7 @@ function createLookup(allowPrivateNetworks) {
 }
 
 /** The body without its content encoding (gzip, deflate or br), at most maxBytes long. */
-function decodeBody(raw, encoding, maxBytes) {
+function decodeLayer(raw, encoding, maxBytes) {
   const options = { maxOutputLength: maxBytes };
   try {
     switch (String(encoding || '').trim().toLowerCase()) {
@@ -262,9 +262,8 @@ function fetchOnce(target, options = {}) {
       };
 
       if (method === 'HEAD' || status === 204 || status === 304 || location !== null) {
-        response.resume();
-        response.on('end', () => finish(null, result));
-        response.on('error', () => finish(null, result));
+        finish(null, result);
+        response.destroy();
         return;
       }
 
@@ -290,7 +289,11 @@ function fetchOnce(target, options = {}) {
       });
       response.on('end', () => {
         try {
-          result.body = decodeBody(Buffer.concat(chunks), response.headers['content-encoding'], maxBytes);
+          result.body = Buffer.concat(chunks);
+          const encodings = String(response.headers['content-encoding'] || '').split(',');
+          for (const encoding of encodings.reverse()) {
+            result.body = decodeLayer(result.body, encoding, maxBytes);
+          }
           finish(null, result);
         } catch (error) {
           finish(error);
@@ -332,9 +335,11 @@ async function fetchFollowing(target, options = {}, maxRedirects = 5) {
       throw new FetchError('insecure-redirect', 'An https:// address redirected to an insecure http:// address.');
     }
 
-    if ([301, 302, 303].includes(answer.status) && method !== 'GET' && method !== 'HEAD') {
+    if (([301, 302].includes(answer.status) && method === 'POST') ||
+        (answer.status === 303 && method !== 'GET' && method !== 'HEAD')) {
       method = 'GET';
       body = null;
+      delete headers['content-type'];
     }
 
     if (headers.referer) {

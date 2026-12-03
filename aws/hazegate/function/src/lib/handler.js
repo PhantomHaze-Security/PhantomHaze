@@ -223,6 +223,8 @@ async function collectResources(html, pageUrl, request, options, deadline) {
     bundleBytes += answer.body.length;
     entry.finalUrl = answer.finalUrl;
     entry.redirects = answer.redirects;
+    // The desktop can reuse a cookie-free, single-hop fetch when its cookie jar is also empty.
+    entry.cookieFree = answer.redirects.length === 0 && answer.setCookies.length === 0;
     entry.status = answer.status;
     entry.contentType = answer.contentType;
     encodeBody(entry, answer.body);
@@ -304,7 +306,8 @@ async function handleRequest({ method, body }, options = {}) {
 
   let requestBody = null;
   if (request.body !== undefined && request.body !== null) {
-    if (typeof request.body !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(request.body)) {
+    if (typeof request.body !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(request.body) ||
+        request.body.length % 4 === 1 || (request.body.endsWith('=') && request.body.length % 4 !== 0)) {
       return fail(400, 'The request body must be Base64.');
     }
 
@@ -399,7 +402,14 @@ function toHttpResponse(answer, acceptEncoding) {
   if (answer.status === 429 && answer.json.quota) {
     headers['retry-after'] = String(Math.max(1, Math.ceil(waitMs(answer.json.quota) / 1000)));
   }
-  if (/\bgzip\b/i.test(String(acceptEncoding || '')) && payload.length > 1024) {
+  const codings = String(acceptEncoding || '').toLowerCase().split(',').map(item => item.trim());
+  const quality = name => {
+    const coding = codings.find(item => item.split(';')[0].trim() === name);
+    if (coding === undefined) return undefined;
+    const weight = coding.match(/;\s*q\s*=\s*([0-9.]+)\s*$/);
+    return weight ? Number(weight[1]) : 1;
+  };
+  if (payload.length > 1024 && (quality('gzip') ?? quality('*') ?? 0) > 0) {
     headers['content-encoding'] = 'gzip';
     return { status: answer.status, headers, body: zlib.gzipSync(payload, { level: 6 }) };
   }

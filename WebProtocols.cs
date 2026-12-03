@@ -107,6 +107,8 @@ internal sealed class WebRequestRules
     /// <summary>No extension rules (extensions are turned off).</summary>
     public static WebRequestRules None { get; } = new(Array.Empty<(string, string)>(), Array.Empty<(string, string)>());
 
+    public bool HasBlockRules => _blocks.Length != 0;
+
     /// <summary>True when a web.block rule matches <paramref name="url"/>; <paramref name="blockedBy"/> names it for the log.</summary>
     public bool IsBlocked(string url, out string blockedBy)
     {

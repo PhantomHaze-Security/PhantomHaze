@@ -70,7 +70,7 @@ internal sealed class HazeGateQuota
             {
                 var now = DateTimeOffset.UtcNow;
                 var times = File.Exists(_path) ? JsonSerializer.Deserialize<List<long>>(File.ReadAllText(_path))
-                    ?? throw new InvalidDataException("Missing page-load timestamps.") : [];
+                    ?? throw new IOException("Missing page-load timestamps.") : [];
                 times.Sort();
                 int removed = times.RemoveAll(t => t <= (now - LongPeriod).UtcTicks || (refund != 0 && t == refund));
                 HazeGateUsage Effective()
@@ -91,6 +91,7 @@ internal sealed class HazeGateQuota
                     if (times.Count == 0) File.Delete(_path);
                     else
                     {
+                        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
                         string tmp = _path + ".tmp";
                         try
                         {

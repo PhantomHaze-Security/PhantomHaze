@@ -46,6 +46,20 @@ test.before(async () => {
       case '/redirect':
         send(301, 'text/html', 'moved', { location: '/page' });
         break;
+      case '/slow-redirect':
+        response.writeHead(302, { location: '/page' });
+        response.flushHeaders();
+        break;
+      case '/two-encodings':
+        response.writeHead(200, { 'content-encoding': 'gzip, br' });
+        response.end(zlib.brotliCompressSync(zlib.gzipSync('stacked text')));
+        break;
+      case '/sets-cookie.js':
+        send(200, 'text/javascript', '', { 'set-cookie': 'asset=1' });
+        break;
+      case '/cookie-assets':
+        send(200, 'text/html', '<script src="/sets-cookie.js"></script><script src="/app.js"></script><script src="/dep.js"></script>');
+        break;
       case '/gzip':
         response.writeHead(200, { 'content-type': 'text/plain', 'content-encoding': 'gzip' });
         response.end(zlib.gzipSync('compressed text'));
@@ -178,6 +192,9 @@ test('bad requests are refused', async () => {
   assert.equal((await post({ v: 1, mode: 'page', url: 'https://example.com:25/' })).status, 403);
   assert.equal((await post({ v: 1, mode: 'page', url: 'https://example.com/', method: 'DELETE' })).status, 400);
   assert.equal((await post({ v: 1, mode: 'resource', url: 'https://example.com/', body: '%%%' })).status, 400);
+  for (const body of ['A', 'A===', 'AA=', 'AAAA==']) {
+    assert.equal((await post({ mode: 'resource', url: base + '/echo', method: 'POST', body })).status, 400);
+  }
   assert.equal((await handleRequest({ method: 'PUT', body: Buffer.alloc(0) })).status, 405);
 });
 
@@ -249,4 +266,30 @@ test('page quotas include refreshes, admit a paid redirect once and leave resour
   now += 180000;
   const resumed = await load('/page');
   assert.deepEqual([resumed.json.quota.short.used, resumed.json.quota.long.used], [1, 11]);
+});
+
+test('a redirect completes on receipt of its headers, even if its body stays open', async () => {
+  const { fetchOnce } = require('../function/src/lib/fetcher');
+  const answer = await fetchOnce(base + '/slow-redirect', { ...local, timeoutMs: 1000 });
+  assert.equal(answer.location, base + '/page');
+  assert.equal(answer.body.length, 0);
+});
+
+test('stacked content encodings are removed in reverse order', async () => {
+  const answer = await post({ mode: 'resource', url: base + '/two-encodings' });
+  assert.equal(answer.json.text, 'stacked text');
+});
+
+test('credentialed callers can identify single-hop bundle entries without response cookies', async () => {
+  const answer = await post({ mode: 'page', url: base + '/cookie-assets', bundle: true });
+  const resources = Object.fromEntries(answer.json.resources.map(item => [new URL(item.url).pathname, item.cookieFree]));
+  assert.deepEqual(resources, { '/sets-cookie.js': false, '/app.js': true, '/dep.js': false });
+});
+
+test('an explicit gzip refusal overrides the wildcard', () => {
+  const answer = { status: 200, json: { text: 'x'.repeat(5000) } };
+  for (const header of ['gzip;q=0', 'br, gzip;q=0.000, *;q=1', 'x-not-gzip']) {
+    assert.equal(toHttpResponse(answer, header).headers['content-encoding'], undefined);
+  }
+  assert.equal(toHttpResponse(answer, '*;q=0.5').headers['content-encoding'], 'gzip');
 });

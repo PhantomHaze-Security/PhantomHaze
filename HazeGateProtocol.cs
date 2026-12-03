@@ -48,7 +48,7 @@ internal sealed class HazeGateWebProtocol : WebProtocol
     public override bool LoadsPagesDirectly => false;
 
     public override WebProtocolPage CreatePage(IWebProtocolHost host) =>
-        new RenderedWebProtocolPage(this, host, new HazeGatePageTransport(HazeGateConnection.Address, HazeGateConnection.Token), ScriptsEnabled);
+        new RenderedWebProtocolPage(this, host, new HazeGatePageTransport(HazeGateConnection.Address, HazeGateConnection.Token, ScriptsEnabled), ScriptsEnabled);
 }
 
 /// <summary>Something went wrong between PhantomHaze and the HazeGate function (the message is for people).</summary>
@@ -152,7 +152,7 @@ internal sealed class HazeGateResource
     public int Status { get; init; }
     public string ContentType { get; init; } = string.Empty;
     public byte[] Body { get; init; } = Array.Empty<byte>();
-    public string? Error { get; init; }
+    public bool CookieFree { get; init; }
 }
 
 /// <summary>The HazeGate function's answer: the response of the address (redirects are not followed) and, for pages, its parts.</summary>
@@ -195,6 +195,12 @@ internal sealed class HazeGateResponse
             throw new HazeGateException("The HazeGate function sent an answer PhantomHaze does not understand.");
         }
 
+        int status = GetInt(root, "status");
+        if (GetInt(root, "v") != 1 || status is < 100 or > 599)
+        {
+            throw new HazeGateException("The gateway did not return a HazeGate v1 page or resource response.");
+        }
+
         var resources = new List<HazeGateResource>();
         if (root.TryGetProperty("resources", out JsonElement list) && list.ValueKind == JsonValueKind.Array)
         {
@@ -205,6 +211,8 @@ internal sealed class HazeGateResponse
                     continue;
                 }
 
+                if (item.TryGetProperty("error", out _) || GetBody(item) is not { } resourceBody)
+                    continue;
                 string url = GetString(item, "url");
                 resources.Add(new HazeGateResource
                 {
@@ -213,8 +221,8 @@ internal sealed class HazeGateResponse
                     Redirects = GetStrings(item, "redirects"),
                     Status = GetInt(item, "status"),
                     ContentType = GetString(item, "contentType"),
-                    Body = GetBody(item),
-                    Error = item.TryGetProperty("error", out JsonElement error) && error.ValueKind == JsonValueKind.String ? error.GetString() : null,
+                    Body = resourceBody,
+                    CookieFree = item.TryGetProperty("cookieFree", out var cookieFree) && cookieFree.ValueKind == JsonValueKind.True,
                 });
             }
         }
@@ -237,13 +245,13 @@ internal sealed class HazeGateResponse
             Quota = ReadQuota(root),
             Continuation = root.TryGetProperty("continuation", out var ticket) && ticket.ValueKind == JsonValueKind.String ? ticket.GetString() : null,
             Url = GetString(root, "url"),
-            Status = GetInt(root, "status"),
+            Status = status,
             StatusText = GetString(root, "statusText"),
             ContentType = GetString(root, "contentType"),
             Location = GetString(root, "location") is { Length: > 0 } location ? location : null,
             SetCookies = GetStrings(root, "setCookies"),
             Headers = headers,
-            Body = GetBody(root),
+            Body = GetBody(root) ?? throw new HazeGateException("The HazeGate function returned a missing or unreadable response body."),
             Resources = resources,
         };
     }
@@ -269,7 +277,7 @@ internal sealed class HazeGateResponse
     }
 
     /// <summary>Text that is valid UTF-8 comes as "text" (smaller than Base64), anything else as "body" (Base64).</summary>
-    private static byte[] GetBody(JsonElement element)
+    private static byte[]? GetBody(JsonElement element)
     {
         if (element.TryGetProperty("text", out JsonElement text) && text.ValueKind == JsonValueKind.String)
         {
@@ -281,7 +289,7 @@ internal sealed class HazeGateResponse
             return bytes;
         }
 
-        return Array.Empty<byte>();
+        return null;
     }
 }
 
@@ -348,7 +356,12 @@ internal static class HazeGateClient
                 try
                 {
                     using var error = JsonDocument.Parse(answer);
-                    if (error.RootElement.ValueKind == JsonValueKind.Object) quota = HazeGateResponse.ReadQuota(error.RootElement);
+                    if (error.RootElement.ValueKind == JsonValueKind.Object &&
+                        HazeGateResponse.ReadQuota(error.RootElement) is { } usage &&
+                        usage.BlockedUntil > DateTimeOffset.UtcNow)
+                    {
+                        quota = usage;
+                    }
                 }
                 catch (JsonException) { /* Generic API Gateway throttling has no page quota. */ }
             }
@@ -429,15 +442,17 @@ internal sealed class HazeGatePageTransport : IRenderedPageTransport
 
     private readonly string _address;
     private readonly string _token;
+    private readonly bool _scriptsEnabled;
     private readonly SemaphoreSlim _resourceGate = new(6, 6);
     private volatile WebRequestRules _rules = WebRequestRules.None;
-    private volatile Dictionary<string, PageResource> _bundle = new(StringComparer.Ordinal);
+    private volatile Dictionary<string, HazeGateResource> _bundle = new(StringComparer.Ordinal);
     private CancellationTokenSource? _documentCancellation;
 
-    public HazeGatePageTransport(string address, string token)
+    public HazeGatePageTransport(string address, string token, bool scriptsEnabled)
     {
         _address = address;
         _token = token;
+        _scriptsEnabled = scriptsEnabled;
         (Cookies, Storage) = RenderedPageSessionData.Get("hazegate|" + address);
     }
 
@@ -451,7 +466,7 @@ internal sealed class HazeGatePageTransport : IRenderedPageTransport
     {
         _rules = rules;
         // An inspector save starts a new document without downloading a bundle. Its resources use the current rules.
-        _bundle = new Dictionary<string, PageResource>(StringComparer.Ordinal);
+        _bundle = new Dictionary<string, HazeGateResource>(StringComparer.Ordinal);
     }
 
     public void CancelDocument()
@@ -507,7 +522,8 @@ internal sealed class HazeGatePageTransport : IRenderedPageTransport
                         Referrer = referrer,
                         Accept = PageEngineDefaults.AcceptHtml,
                         Continuation = continuation,
-                        Bundle = true,
+                        // With block rules, each resource and redirect needs approval before the gateway fetches it.
+                        Bundle = _scriptsEnabled && !_rules.HasBlockRules,
                         MaximumBytes = MaximumDocumentBytes,
                     }, cancellation.Token);
                 }
@@ -559,10 +575,10 @@ internal sealed class HazeGatePageTransport : IRenderedPageTransport
 
                 // The stylesheets and scripts the function downloaded with the page; parts at blocked addresses (or that
                 // were redirected through one) are left out, so the page engine never uses them.
-                var bundle = new Dictionary<string, PageResource>(StringComparer.Ordinal);
+                var bundle = new Dictionary<string, HazeGateResource>(StringComparer.Ordinal);
                 foreach (HazeGateResource resource in response.Resources)
                 {
-                    if (resource.Error is not null || resource.Status == 0 || !WebProtocolPage.IsWebAddress(resource.Url) ||
+                    if (resource.Status is < 100 or > 599 || !WebProtocolPage.IsWebAddress(resource.Url) ||
                         !WebProtocolPage.IsWebAddress(resource.FinalUrl) ||
                         _rules.IsBlocked(resource.Url, out _) || _rules.IsBlocked(resource.FinalUrl, out _) ||
                         resource.Redirects.Any(hop => _rules.IsBlocked(hop, out _)))
@@ -570,7 +586,7 @@ internal sealed class HazeGatePageTransport : IRenderedPageTransport
                         continue;
                     }
 
-                    bundle[resource.Url] = new PageResource(resource.FinalUrl, resource.Status, resource.ContentType, resource.Body);
+                    bundle[resource.Url] = resource;
                 }
 
                 _bundle = bundle;
@@ -589,10 +605,15 @@ internal sealed class HazeGatePageTransport : IRenderedPageTransport
     public async Task<PageResource?> FetchAsync(PageResourceRequest request, CancellationToken cancellationToken)
     {
         // Stylesheets and scripts usually came with the page.
-        if (request.Kind is not (PageResourceKind.Data or PageResourceKind.Frame) && request.Method == "GET" && request.Body is null &&
-            _bundle.TryGetValue(request.Url, out PageResource? bundled))
+        cancellationToken.ThrowIfCancellationRequested();
+        if (request.Kind is (PageResourceKind.StyleSheet or PageResourceKind.Script) &&
+            request.Method == "GET" && request.Body is null &&
+            _bundle.TryGetValue(request.Url, out var bundled) &&
+            (!request.SendCookies || (bundled.CookieFree && bundled.Redirects.Count == 0 &&
+                Cookies.GetCookieHeader(new Uri(request.Url)).Length == 0)))
         {
-            return bundled.Body.Length <= request.MaximumBytes ? bundled : null;
+            return bundled.Body.Length <= request.MaximumBytes
+                ? new PageResource(bundled.FinalUrl, bundled.Status, bundled.ContentType, bundled.Body) : null;
         }
 
         await _resourceGate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -648,7 +669,8 @@ internal sealed class HazeGatePageTransport : IRenderedPageTransport
                         return null;
                     }
 
-                    if (response.Status is 301 or 302 or 303 && method != "GET" && method != "HEAD")
+                    if ((response.Status is 301 or 302 && method == "POST") ||
+                        (response.Status == 303 && method != "GET" && method != "HEAD"))
                     {
                         method = "GET";
                         body = null;
