@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace PhantomHaze;
 
@@ -10,7 +11,9 @@ internal sealed record PhantomLogFile(string FileName, string FullPath, long Len
 
 internal sealed class PhantomSettingsPackageManifest
 {
+    [System.Text.Json.Serialization.JsonRequired]
     public string Format { get; set; } = PhantomSettingsPackage.FormatName;
+    [System.Text.Json.Serialization.JsonRequired]
     public int FormatVersion { get; set; } = PhantomSettingsPackage.CurrentFormatVersion;
     public string AppVersion { get; set; } = string.Empty;
     public DateTimeOffset ExportedAtUtc { get; set; }
@@ -61,14 +64,14 @@ internal static class PhantomSettingsPackage
         string appVersion,
         string settingsJson,
         IReadOnlyDictionary<string, string> extensionSourcesByFileName,
-        IReadOnlyList<PhantomLogFile> logs)
+        IReadOnlyList<PhantomLogFile>? logs)
     {
         var manifest = new PhantomSettingsPackageManifest
         {
             AppVersion = appVersion,
             ExportedAtUtc = DateTimeOffset.UtcNow,
             ExtensionCount = extensionSourcesByFileName.Count,
-            LogFileCount = logs.Count,
+            LogFileCount = logs?.Count ?? 0,
         };
 
         WriteArchiveAtomically(path, archive =>
@@ -80,7 +83,7 @@ internal static class PhantomSettingsPackage
                 WriteTextEntry(archive, ExtensionsFolder + fileName, source);
             }
 
-            AddLogs(archive, LogsFolder, logs, appVersion);
+            if (logs is not null) AddLogs(archive, LogsFolder, logs, appVersion);
         });
     }
 
@@ -129,7 +132,7 @@ internal static class PhantomSettingsPackage
                 manifest = null;
             }
 
-            if (manifest is null || !string.Equals(manifest.Format, FormatName, StringComparison.Ordinal))
+            if (manifest is null || manifest.FormatVersion < 1 || !string.Equals(manifest.Format, FormatName, StringComparison.Ordinal))
             {
                 throw new InvalidDataException("This is not a PhantomHaze settings file (its manifest is not recognised).");
             }
@@ -176,6 +179,98 @@ internal static class PhantomSettingsPackage
                 SettingsJson = settingsJson,
                 ExtensionSources = sources,
             };
+        }
+    }
+
+    public static void ImportForQuickStart(string path, string root, TyCoPrivacy privacy)
+    {
+        PhantomSettingsPackageContents contents = Read(path);
+        JsonObject data = JsonNode.Parse(contents.SettingsJson) as JsonObject
+            ?? throw new InvalidDataException("The settings in this file are empty.");
+        foreach (string key in data.Select(pair => pair.Key).ToArray())
+            if (!privacy.Allows(TyCoPrivacy.FeatureForProperty(key))) data.Remove(key);
+
+        if (data["WebViewProtocol"]?.GetValueKind() == JsonValueKind.String &&
+            data["WebViewProtocol"]?.GetValue<string>() is string protocol &&
+            !privacy.AllowsProtocol(protocol))
+            data["WebViewProtocol"] = privacy.FallbackProtocol;
+
+        var staged = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (data["Extensions"] is JsonArray extensions)
+        {
+            var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int index = extensions.Count - 1; index >= 0; index--)
+            {
+                if (extensions[index] is not JsonObject entry ||
+                    entry["FileName"]?.GetValueKind() != JsonValueKind.String ||
+                    entry["FileName"]!.GetValue<string>() is not string oldName ||
+                    !contents.ExtensionSources.TryGetValue(oldName, out string? source))
+                {
+                    extensions.RemoveAt(index);
+                    continue;
+                }
+
+                PhantomExtensionDefinition definition;
+                try
+                {
+                    definition = PhextParser.Parse(source, oldName);
+                    if (!privacy.AllowsExtension(definition)) throw new InvalidDataException(TyCoPrivacy.BlockedMessage);
+                }
+                catch (Exception ex) when (ex is PhextParseException or InvalidDataException)
+                {
+                    extensions.RemoveAt(index);
+                    continue;
+                }
+
+                string fileName = SafeExtensionFileName(definition.Id, usedNames);
+                entry["Id"] = definition.Id;
+                entry["DisplayName"] = definition.Name;
+                entry["FileName"] = fileName;
+                staged[fileName] = source;
+            }
+        }
+        else
+        {
+            data["Extensions"] = new JsonArray();
+        }
+
+        Directory.CreateDirectory(root);
+        string extensionDirectory = Path.Combine(root, "extensions");
+        if (Directory.Exists(extensionDirectory)) Directory.Delete(extensionDirectory, recursive: true);
+        if (staged.Count > 0) Directory.CreateDirectory(extensionDirectory);
+        foreach ((string fileName, string source) in staged)
+            WriteTextFileAtomically(Path.Combine(extensionDirectory, fileName), source);
+        WriteTextFileAtomically(Path.Combine(root, "settings.json"), data.ToJsonString(IndentedJson));
+    }
+
+    private static string SafeExtensionFileName(string id, HashSet<string> used)
+    {
+        var safe = new string(id.Select(character =>
+            char.IsAsciiLetterOrDigit(character) || character is '.' or '-' or '_' ? character : '_').ToArray());
+        safe = safe.TrimEnd('.', ' ');
+        if (safe.Length == 0) safe = "extension";
+        string name = $"{safe}.phext";
+        int number = 2;
+        while (!used.Add(name))
+        {
+            name = $"{safe}-{number++}.phext";
+        }
+        return name;
+    }
+
+    private static void WriteTextFileAtomically(string path, string contents)
+    {
+        string directory = Path.GetDirectoryName(path)!;
+        Directory.CreateDirectory(directory);
+        string temp = path + $".{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(temp, contents, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            File.Move(temp, path, overwrite: true);
+        }
+        finally
+        {
+            try { File.Delete(temp); } catch (IOException) { }
         }
     }
 
@@ -250,7 +345,9 @@ internal static class PhantomSettingsPackage
             {
                 using FileStream source = OpenLogForReading(log.FullPath);
                 ZipArchiveEntry entry = archive.CreateEntry(folder + DailyLogsFolder + log.FileName, CompressionLevel.Optimal);
-                entry.LastWriteTime = new DateTimeOffset(DateTime.SpecifyKind(log.LastWriteUtc, DateTimeKind.Utc));
+                // ZIP timestamps can represent only years 1980 through 2107.
+                if (log.LastWriteUtc.Year is >= 1980 and <= 2107)
+                    entry.LastWriteTime = new DateTimeOffset(DateTime.SpecifyKind(log.LastWriteUtc, DateTimeKind.Utc));
                 using Stream target = entry.Open();
                 source.CopyTo(target);
             }
