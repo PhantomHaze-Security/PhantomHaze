@@ -312,7 +312,7 @@ internal static class HazeGateClient
         MaxResponseContentBufferSize = MaximumAnswerBytes,
     };
 
-    public static async Task<HazeGateResponse> SendAsync(string address, string token, HazeGateRequest request, CancellationToken cancellationToken)
+    public static HttpRequestMessage CreateRequest(string address, string token, HazeGateRequest request)
     {
         if (!Uri.TryCreate(address, UriKind.Absolute, out var endpoint) || endpoint.Scheme != Uri.UriSchemeHttps ||
             endpoint.UserInfo.Length != 0 || string.IsNullOrEmpty(token))
@@ -320,8 +320,6 @@ internal static class HazeGateClient
             throw new HazeGateException("Set HAZEGATE_ENDPOINT to the HTTPS gateway address and HAZEGATE_TOKEN to its access token, then restart PhantomHaze.");
         }
 
-        using var message = new HttpRequestMessage(HttpMethod.Post, endpoint);
-        AddHeaders(message, token);
         byte[] body = request.ToJson();
         // Account for JSON escaping when API Gateway embeds the request in a Lambda event.
         if (body.Length > 4 * 1024 * 1024)
@@ -329,8 +327,15 @@ internal static class HazeGateClient
             throw new HazeGateException("This request exceeds the HazeGate upload limit.", 413);
         }
 
+        var message = new HttpRequestMessage(HttpMethod.Post, endpoint);
+        AddHeaders(message, token);
         message.Content = new ByteArrayContent(body);
         message.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+        return message;
+    }
+
+    public static async Task<HazeGateResponse> SendAsync(HttpRequestMessage message, CancellationToken cancellationToken)
+    {
         byte[] answer;
         HttpStatusCode status;
         try
@@ -508,12 +513,11 @@ internal sealed class HazeGatePageTransport : IRenderedPageTransport
                     return FetchedDocument.FromMessage(HtmlRendererDocumentBuilder.BuildMessagePage(current, "Blocked by an extension", $"This address is blocked by {blockedBy}.", isSuccess: false));
                 }
 
-                if (redirects == 0) reservation = host.HazeGateQuota.Reserve(request);
                 var address = new Uri(current);
                 HazeGateResponse response;
                 try
                 {
-                    response = await HazeGateClient.SendAsync(_address, _token, new HazeGateRequest("page", current)
+                    using var message = HazeGateClient.CreateRequest(_address, _token, new HazeGateRequest("page", current)
                     {
                         Method = method,
                         Body = body,
@@ -525,7 +529,10 @@ internal sealed class HazeGatePageTransport : IRenderedPageTransport
                         // With block rules, each resource and redirect needs approval before the gateway fetches it.
                         Bundle = _scriptsEnabled && !_rules.HasBlockRules,
                         MaximumBytes = MaximumDocumentBytes,
-                    }, cancellation.Token);
+                    });
+                    cancellation.Token.ThrowIfCancellationRequested();
+                    if (redirects == 0) reservation = host.HazeGateQuota.Reserve(request);
+                    response = await HazeGateClient.SendAsync(message, cancellation.Token);
                 }
                 catch (HazeGateException ex) when (ex.Quota is { } usage)
                 {
@@ -556,7 +563,7 @@ internal sealed class HazeGatePageTransport : IRenderedPageTransport
                     }
 
                     // Like browsers: 303 (and 301/302 after a form) continue with GET; 307 and 308 repeat the request.
-                    if (response.Status is 301 or 302 or 303 && method != "GET")
+                    if (HtmlRendererResources.RedirectsToGet(response.Status, method))
                     {
                         method = "GET";
                         body = null;
@@ -634,7 +641,7 @@ internal sealed class HazeGatePageTransport : IRenderedPageTransport
                 HazeGateResponse response;
                 try
                 {
-                    response = await HazeGateClient.SendAsync(_address, _token, new HazeGateRequest("resource", uri.AbsoluteUri)
+                    using var message = HazeGateClient.CreateRequest(_address, _token, new HazeGateRequest("resource", uri.AbsoluteUri)
                     {
                         Method = method,
                         Body = body,
@@ -644,7 +651,8 @@ internal sealed class HazeGatePageTransport : IRenderedPageTransport
                         Referrer = request.Referrer,
                         Accept = HtmlRendererResources.GetAcceptHeader(request.Kind),
                         MaximumBytes = request.MaximumBytes,
-                    }, cancellationToken).ConfigureAwait(false);
+                    });
+                    response = await HazeGateClient.SendAsync(message, cancellationToken).ConfigureAwait(false);
                 }
                 catch (HazeGateException)
                 {
@@ -669,8 +677,7 @@ internal sealed class HazeGatePageTransport : IRenderedPageTransport
                         return null;
                     }
 
-                    if ((response.Status is 301 or 302 && method == "POST") ||
-                        (response.Status == 303 && method != "GET" && method != "HEAD"))
+                    if (HtmlRendererResources.RedirectsToGet(response.Status, method))
                     {
                         method = "GET";
                         body = null;

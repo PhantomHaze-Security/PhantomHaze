@@ -74,3 +74,24 @@ test('the first base with an href applies across the page, including earlier lin
     { url: 'https://example.org/assets/app.js', kind: 'script' },
   ]);
 });
+
+test('only active page markup contributes bundle URLs and the base address', () => {
+  const html = `<iframe srcdoc='<base href="/frame/"><script src="frame.js"></script>'></iframe>
+    <textarea><link rel=stylesheet href=example.css></textarea>
+    <noscript><link rel=stylesheet href=no-script.css></noscript>
+    <template><template></template><base href="/template/"><script src="later.js"></script></template>
+    <script>const marker = "<!--";</script>
+    <link rel=stylesheet href=real.css><!-- a real comment -->
+    <script src=real.js></script><!-- unfinished <script src=hidden.js></script>`;
+  assert.deepEqual(findPageResources(html, 'https://example.org/page'), [
+    { url: 'https://example.org/real.css', kind: 'style' },
+    { url: 'https://example.org/real.js', kind: 'script' },
+  ]);
+});
+
+test('query parameter names are preserved alongside HTML character references', () => {
+  const html = '<link rel=stylesheet href="/style?a=1&amp;lang=en&amp=2&lt3=3&#38;theme=dark">';
+  assert.deepEqual(findPageResources(html, 'https://example.org/'), [
+    { url: 'https://example.org/style?a=1&lang=en&amp=2&lt3=3&theme=dark', kind: 'style' },
+  ]);
+});

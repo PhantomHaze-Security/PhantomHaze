@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -167,6 +168,11 @@ internal static class LegacyInspectorResources
             using var http = HttpOpenRequest(connection, method, uri.PathAndQuery, null, request.Referrer, IntPtr.Zero, flags, IntPtr.Zero);
             if (http.IsInvalid) return null;
             string headers = "Accept: " + HtmlRendererResources.GetAcceptHeader(request.Kind) + "\r\n";
+            if (body is not null)
+            {
+                string type = MediaTypeHeaderValue.TryParse(request.ContentType, out var parsed) ? parsed.ToString() : "text/plain;charset=UTF-8";
+                headers += "Content-Type: " + type + "\r\n";
+            }
             if (redirects == 0 && request.Headers is not null)
                 foreach (var h in request.Headers.Where(h => HtmlRendererResources.IsAllowedRequestHeader(h.Key, h.Value)))
                     headers += h.Key + ": " + h.Value + "\r\n";
@@ -176,7 +182,7 @@ internal static class LegacyInspectorResources
             {
                 string location = Header(http, 33);
                 if (location.Length == 0 || !Uri.TryCreate(uri, location, out var next) || (uri.Scheme == "https" && next.Scheme != "https")) return null;
-                if (status is 301 or 302 or 303) { method = "GET"; body = null; }
+                if (HtmlRendererResources.RedirectsToGet(status, method)) { method = "GET"; body = null; }
                 uri = next;
                 continue;
             }

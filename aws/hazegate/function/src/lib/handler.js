@@ -86,7 +86,7 @@ function describeFetchError(error) {
 }
 
 function headerValue(value) {
-  return typeof value === 'string' && value.length < 8000 && !/[\r\n\0]/.test(value) ? value : null;
+  return typeof value === 'string' && value.length < 8000 && !/[^\t\x20-\x7e\x80-\xff]/.test(value) ? value : null;
 }
 
 /** The headers HazeGate sends to the site. */
@@ -360,6 +360,7 @@ async function handleRequest({ method, body }, options = {}) {
     return Object.assign(fail(status, message), { host: target.host });
   }
 
+  const metadataOnly = httpMethod === 'HEAD' || answer.status === 304;
   const json = {
     v: PROTOCOL_VERSION,
     url: answer.url,
@@ -368,7 +369,11 @@ async function handleRequest({ method, body }, options = {}) {
     contentType: answer.contentType,
     location: answer.location,
     setCookies: answer.setCookies,
-    headers: answer.headers.filter(([name]) => !DROPPED_RESPONSE_HEADERS.has(name.toLowerCase())),
+    headers: answer.headers.filter(([name]) => {
+      const lower = name.toLowerCase();
+      if (metadataOnly && (lower === 'content-length' || lower === 'content-encoding')) return true;
+      return !DROPPED_RESPONSE_HEADERS.has(lower);
+    }),
   };
   encodeBody(json, answer.body);
 

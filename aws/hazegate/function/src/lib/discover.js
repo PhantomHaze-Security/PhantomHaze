@@ -26,16 +26,18 @@ const SCRIPT_TYPES = new Set([
 ]);
 
 const ATTRIBUTE = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+)))?/g;
+const TEXT_ELEMENTS = new Set(['script', 'style', 'title', 'textarea', 'iframe', 'noscript', 'noembed', 'noframes', 'xmp']);
 
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 
 function decodeEntities(value) {
-  return value.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);?/gi, (match, name) => {
+  return value.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);?/gi, (match, name, offset) => {
     if (name[0] === '#') {
       const code = name[1] === 'x' || name[1] === 'X' ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
       return Number.isInteger(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
     }
 
+    if (!match.endsWith(';') && /[=a-z0-9]/i.test(value.charAt(offset + match.length))) return match;
     return Object.prototype.hasOwnProperty.call(ENTITIES, name.toLowerCase()) ? ENTITIES[name.toLowerCase()] : match;
   });
 }
@@ -116,26 +118,50 @@ function findModuleImports(js) {
  * @returns {{url: string, kind: 'style'|'script'|'module'}[]}
  */
 function findPageResources(html, pageUrl) {
-  const source = String(html).replace(/<!--[\s\S]*?-->/g, '');
+  const source = String(html);
   let base;
   const references = [];
   const add = (reference, kind) => references.push({ reference, kind });
 
-  const scriptClose = /<\/script(?=[\t\n\f\r />])/gi;
-  const styleClose = /<\/style(?=[\t\n\f\r />])/gi;
-  const tag = /<(base|link|script|style)(?=[\t\n\f\r />])((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
+  // Consume each tag's attributes, including srcdoc, before looking for another tag.
+  const tag = /<!--|<(\/?)([a-z][^\t\n\f\r />]*)/gi;
+  const attributesToEnd = /(?:[^>"']|"[^"]*"|'[^']*')*>/y;
+  let templateDepth = 0;
   let match;
   while ((match = tag.exec(source)) !== null) {
-    const name = match[1].toLowerCase();
-    const attributes = parseAttributes(match[2]);
+    if (match[0] === '<!--') {
+      const end = source.indexOf('-->', tag.lastIndex);
+      if (end < 0) break;
+      tag.lastIndex = end + 3;
+      continue;
+    }
+
+    const name = match[2].toLowerCase();
+    attributesToEnd.lastIndex = tag.lastIndex;
+    const attributesMatch = attributesToEnd.exec(source);
+    if (!attributesMatch) break;
+    tag.lastIndex = attributesToEnd.lastIndex;
+
+    if (name === 'template') {
+      templateDepth = match[1] === '/' ? Math.max(0, templateDepth - 1) : templateDepth + 1;
+      continue;
+    }
+    if (match[1] === '/') continue;
+    if (name === 'plaintext') break;
+
+    const contentStart = tag.lastIndex;
+    if (TEXT_ELEMENTS.has(name)) {
+      const close = new RegExp('</' + name + '(?=[\\t\\n\\f\\r />])', 'gi');
+      close.lastIndex = contentStart;
+      tag.lastIndex = close.exec(source)?.index ?? source.length;
+    }
+    if (templateDepth > 0 || !['base', 'link', 'script', 'style'].includes(name)) continue;
+    const attributes = parseAttributes(attributesMatch[0].slice(0, -1));
     if (name === 'base') {
       if (base === undefined && attributes.has('href')) {
         base = resolve(attributes.get('href'), pageUrl) ?? pageUrl;
       }
     } else if (name === 'script') {
-      scriptClose.lastIndex = tag.lastIndex;
-      tag.lastIndex = scriptClose.exec(source)?.index ?? source.length;
-
       if (!attributes.has('src') || attributes.has('nomodule')) {
         continue;
       }
@@ -162,14 +188,10 @@ function findPageResources(html, pageUrl) {
         add(href, 'module');
       }
     } else {
-      styleClose.lastIndex = tag.lastIndex;
-      const styleEnd = styleClose.exec(source)?.index ?? source.length;
-      const css = source.slice(tag.lastIndex, styleEnd);
+      const css = source.slice(contentStart, tag.lastIndex);
       for (const reference of findCssImports(css)) {
         add(reference, 'style');
       }
-
-      tag.lastIndex = styleEnd;
     }
   }
 

@@ -83,6 +83,10 @@ test.before(async () => {
       case '/big':
         send(200, 'text/plain', 'x'.repeat(5000), { 'content-length': 5000 });
         break;
+      case '/cached':
+        response.writeHead(304, { 'content-length': 5000, 'content-encoding': 'gzip' });
+        response.end();
+        break;
       case '/echo': {
         const chunks = [];
         request.on('data', (chunk) => chunks.push(chunk));
@@ -176,6 +180,17 @@ test('answers larger than maxBytes are refused', async () => {
   assert.match(answer.json.error, /larger/);
 });
 
+test('an invalid optional header does not prevent a resource download', async () => {
+  const answer = await post({
+    mode: 'resource', url: base + '/echo', method: 'POST',
+    headers: { 'X-Custom': 'valid', 'X-Bad': 'one\u000btwo' }, acceptLanguage: 'English 🌐',
+  });
+  assert.equal(answer.status, 200);
+  assert.equal(JSON.parse(answer.json.text).custom, 'valid');
+  assert.equal(seen.at(-1).headers['x-bad'], undefined);
+  assert.equal(seen.at(-1).headers['accept-language'], 'en-US,en;q=0.9');
+});
+
 test('private network addresses are refused without the test option', async () => {
   for (const url of [`${base}/page`, 'http://localhost/', 'http://169.254.169.254/metadata', 'http://[::1]/', 'http://2130706433/', 'http://10.0.0.1/']) {
     const answer = await post({ v: 1, mode: 'page', url }, {});
@@ -219,6 +234,16 @@ test('HEAD succeeds when the advertised representation exceeds the body limit', 
   const answer = await post({ mode: 'resource', method: 'HEAD', url: base + '/big', maxBytes: 100 });
   assert.equal(answer.json.status, 200);
   assert.equal(answer.json.text, '');
+  assert.equal(Object.fromEntries(answer.json.headers)['content-length'], '5000');
+});
+
+test('304 retains the cached representation metadata and has an empty body', async () => {
+  const answer = await post({ mode: 'resource', url: base + '/cached', maxBytes: 100 });
+  assert.equal(answer.json.status, 304);
+  assert.equal(answer.json.text, '');
+  const headers = Object.fromEntries(answer.json.headers);
+  assert.equal(headers['content-length'], '5000');
+  assert.equal(headers['content-encoding'], 'gzip');
 });
 
 test('parallel resource downloads share the bundle byte limit', async () => {

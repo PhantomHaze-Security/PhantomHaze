@@ -163,7 +163,7 @@ internal sealed class CurlPageTransport : IRenderedPageTransport
                 }
 
                 // Like browsers: 303 (and 301/302 after a form) continue with GET; 307 and 308 repeat the request.
-                if (result.StatusCode is 301 or 302 or 303 && method != "GET")
+                if (HtmlRendererResources.RedirectsToGet(result.StatusCode, method))
                 {
                     method = "GET";
                     body = null;
@@ -644,7 +644,7 @@ internal static class HtmlRendererResources
                     return null;
                 }
 
-                if (status is 301 or 302 or 303 && method != "GET" && method != "HEAD")
+                if (RedirectsToGet(status, method))
                 {
                     method = "GET";
                     body = null;
@@ -656,7 +656,7 @@ internal static class HtmlRendererResources
             }
 
             string contentType = response.Content.Headers.ContentType?.ToString() ?? string.Empty;
-            if (response.Content.Headers.ContentLength > request.MaximumBytes)
+            if (method != "HEAD" && status != 304 && response.Content.Headers.ContentLength > request.MaximumBytes)
             {
                 return null;
             }
@@ -701,6 +701,10 @@ internal static class HtmlRendererResources
 
         return null;
     }
+
+    public static bool RedirectsToGet(int status, string method) =>
+        (status is 301 or 302 && method == "POST") ||
+        (status == 303 && method is not ("GET" or "HEAD"));
 
     /// <summary>The Accept header for a part of a page.</summary>
     public static string GetAcceptHeader(PageResourceKind kind) => kind switch
